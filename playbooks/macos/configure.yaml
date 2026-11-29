@@ -14,6 +14,8 @@
 #   macos_pmset            power settings, map of pmset setting -> value
 #   macos_pmset_ac         power settings on the charger only (pmset -c)
 #   macos_printers         print queues, list of {name, uri, description}
+#   macos_additional_routes
+#                          static routes per network service, map of service -> list of {destination, mask, gateway}
 - name: Apply the macOS settings baseline
   hosts: "{{ ansible_limit | default('macos') }}"
   gather_facts: false

@@ -25,6 +25,11 @@
 #                          Everywhere) print queues added with lpadmin when no
 #                          queue of that name has that URI. lpadmin queries
 #                          the printer, so adding one fails while it is off.
+#   macos_additional_routes
+#                          map of network service (e.g. Wi-Fi) -> list of
+#                          {destination, mask, gateway}, set with networksetup
+#                          -setadditionalroutes (replaces that service's list).
+#                          Bypasses a Tailscale exit node for those networks.
 # The application firewall and its stealth mode are always turned on.
 - name: Set system preferences
   community.general.osx_defaults:
@@ -82,6 +87,19 @@
   check_mode: false
   when: (macos_pmset | default({}) | combine(macos_pmset_ac | default({}))) | length > 0
 
+- name: Read the additional network routes
+  ansible.builtin.command:
+    argv:
+      - networksetup
+      - -getadditionalroutes
+      - "{{ item.key }}"
+  loop: "{{ macos_additional_routes | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: macos_baseline_routes
+  changed_when: false
+  check_mode: false
+
 - name: Reset the queued changes
   ansible.builtin.set_fact:
     macos_baseline_drift: []
@@ -127,6 +145,25 @@
     | regex_findall('(?m)^\s*' ~ item.key ~ '\s+(\S+)')
     | difference([item.value | string])
     | length > 0
+
+- name: Queue additional network route changes
+  vars:
+    __macos_routes: "{{ item.item.value }}"
+    __macos_route_args: >-
+      {{ __macos_routes | map(attribute='destination')
+         | zip(__macos_routes | map(attribute='mask'), __macos_routes | map(attribute='gateway'))
+         | list }}
+  ansible.builtin.set_fact:
+    macos_baseline_drift: >-
+      {{ macos_baseline_drift + [{
+           'name': 'routes ' ~ item.item.key,
+           'argv': ['networksetup', '-setadditionalroutes', item.item.key] + __macos_route_args | flatten}] }}
+  loop: "{{ macos_baseline_routes.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+  when: >-
+    item.stdout_lines | select('match', '^[0-9]') | list
+    != __macos_route_args | map('join', ' ') | list
 
 - name: Read the scheduled power events
   ansible.builtin.command:
