@@ -82,7 +82,7 @@ dependencies:
       - name: containers.podman
         version: "1.21.2"
       - name: community.postgresql
-        version: "5.1.1"
+        version: "5.1.2"
       - name: infra.ah_configuration
         version: "2.1.0"
       - name: redhat.rhel_system_roles
