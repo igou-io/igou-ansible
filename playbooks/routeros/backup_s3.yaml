@@ -133,7 +133,7 @@
               - "{{ inventory_hostname }}"
               - >-
                 {{ _routeros_export.stdout_lines[0] | select('search', 'by RouterOS') | first | default('')
-                   | regex_replace('^.*by RouterOS (\\S+).*$', '\\1') }}
+                   | regex_replace('^.*by RouterOS (\S+).*$', '\1') }}
               - "s3://{{ routeros_s3_bucket }}/{{ routeros_s3_prefix }}/{{ inventory_hostname }}/{{ routeros_backup_name }}.{backup,rsc}"
               - "{{ routeros_artifacts.results[0].stat.size | human_readable }}"
               - "{{ routeros_artifacts.results[1].stat.size | human_readable }}"
