@@ -1,0 +1,70 @@
+---
+# Snapshot history in S3 (health_report_s3, igou-inventory
+# group_vars/all/health_report.yml): s3://<bucket>/<host>/<YYYY-MM-DD>.json.
+#
+# health_history_action: fetch -> sets health_snapshot_previous to the newest
+# snapshot before today's ({} on the first run); store -> uploads
+# health_snapshot. Failures set health_history_errors instead of failing the
+# play, so the report still posts; the report play fails the job afterwards.
+- name: Use the S3 snapshot history
+  delegate_to: localhost
+  connection: local
+  become: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    __health_key: "{{ inventory_hostname }}/{{ health_snapshot.collected_at[:10] }}.json"
+  module_defaults:
+    amazon.aws.s3_object:
+      endpoint_url: "{{ health_report_s3.endpoint }}"
+      access_key: "{{ health_report_s3.access_key_lookup }}"
+      secret_key: "{{ health_report_s3.secret_key_lookup }}"
+      region: "{{ health_report_s3.region }}"
+      bucket: "{{ health_report_s3.bucket }}"
+  block:
+    - name: List this host's stored snapshots
+      amazon.aws.s3_object:
+        mode: list
+        prefix: "{{ inventory_hostname }}/"
+      register: health_snapshot_keys
+      when: health_history_action == 'fetch'
+
+    - name: Read the previous snapshot
+      vars:
+        __health_previous_key: >-
+          {{ health_snapshot_keys.s3_keys | default([])
+             | select('match', '^' ~ inventory_hostname ~ '/\d{4}-\d{2}-\d{2}\.json$')
+             | select('lt', __health_key) | sort | last | default('') }}
+      amazon.aws.s3_object:
+        mode: getstr
+        object: "{{ __health_previous_key }}"
+      register: health_snapshot_previous_raw
+      when:
+        - health_history_action == 'fetch'
+        - __health_previous_key | length > 0
+      no_log: true
+
+    - name: Load the previous snapshot
+      ansible.builtin.set_fact:
+        health_snapshot_previous: >-
+          {{ health_snapshot_previous_raw.contents | from_json
+             if health_snapshot_previous_raw.contents is defined else {} }}
+      when: health_history_action == 'fetch'
+      no_log: true
+
+    - name: Store this week's snapshot
+      amazon.aws.s3_object:
+        mode: put
+        object: "{{ __health_key }}"
+        content: "{{ health_snapshot | to_json }}"
+        headers:
+          Content-Type: application/json
+      when: health_history_action == 'store'
+      no_log: true
+  rescue:
+    - name: Record the history failure
+      ansible.builtin.set_fact:
+        health_snapshot_previous: "{{ health_snapshot_previous | default({}) }}"
+        health_history_errors: >-
+          {{ health_history_errors | default([])
+             + ['could not ' ~ health_history_action ~ ' the snapshot in s3://'
+                ~ health_report_s3.bucket ~ '/' ~ __health_key] }}

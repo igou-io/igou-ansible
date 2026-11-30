@@ -1,0 +1,31 @@
+---
+# Shared settings for the Linux and Windows health reports
+# (playbooks/linux/health_report.yaml, playbooks/windows/health_report.yaml).
+# Each can be overridden with extra_vars.
+
+# Mask secret values in process command lines before the snapshot is stored
+# (same patterns as the macOS report).
+health_redactions:
+  - pattern: '(?i)(--?[a-z0-9_-]*(token|passw(or)?d|secret|api[-_]?key|access[-_]?key|auth|credential|cookie|session)[a-z0-9_-]*[= ])\S+'
+    replace: '\1<redacted>'
+  - pattern: '(?i)([?&;][a-z0-9_-]*(token|key|secret|sig|signature|auth|password|code)[a-z0-9_-]*=)[^&\s]+'
+    replace: '\1<redacted>'
+  - pattern: '(?i)(authorization:?\s*(bearer|basic|token)?\s*)\S+'
+    replace: '\1<redacted>'
+  - pattern: '\b(xox[a-z]-|gh[opsu]_|github_pat_|glpat-|sk-|AKIA|ASIA)[A-Za-z0-9._/+=-]{8,}'
+    replace: '<redacted>'
+  - pattern: '\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+'
+    replace: '<redacted>'
+health_command_max: 2048
+
+# Thresholds for findings.
+health_disk_used_warn_pct: 85
+health_disk_used_critical_pct: 95
+health_disk_growth_warn_pct: 10
+health_memory_free_warn_pct: 10
+health_swap_warn_mb: 2048
+health_uptime_warn_days: 90
+health_crash_warn_count: 5
+
+# Diff noise filter: UDP listeners on ephemeral ports are client sockets.
+health_udp_ephemeral_port: 32768

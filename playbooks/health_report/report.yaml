@@ -1,0 +1,111 @@
+---
+# Shared report play for the Linux and Windows health reports. Imported by
+# playbooks/linux/health_report.yaml and playbooks/windows/health_report.yaml
+# with:
+#   health_report_name   report type and AAP template name
+#   health_report_title  page and Slack heading
+#   health_report_limit  default host pattern when ansible_limit is unset
+#
+# Publishes the page to the maintenance reports site (roles/report_publish)
+# and posts its own Slack message, like the macOS report. Variables:
+#   health_report_slack  post the summary to Slack, default true
+#   health_report_store  store snapshots and publish the page, default true
+#   slack_channel        default #igoucloud-aap-logs
+- name: Report host health
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    health_report_hosts: "{{ query('inventory_hostnames', ansible_limit | default(health_report_limit)) }}"
+    health_report_changes_max: 10
+    health_report_history_errors: >-
+      {{ health_report_hosts | map('extract', hostvars) | selectattr('health_history_errors', 'defined')
+         | map(attribute='health_history_errors') | flatten }}
+    health_report_missing:
+      unreachable:
+        status: unreachable
+        summary: did not answer
+        findings: []
+      error:
+        status: error
+        summary: collection failed, see the AAP job log
+        findings: []
+    health_report_emoji:
+      ok: ":large_green_circle:"
+      warn: ":large_yellow_circle:"
+      critical: ":red_circle:"
+      error: ":red_circle:"
+      unreachable: ":white_circle:"
+    # Per-host report, or a stand-in for hosts that ended early.
+    health_report_by_host: >-
+      {%- set ns = namespace(out={}) -%}
+      {%- for host in health_report_hosts -%}
+      {%- set hv = hostvars[host] | default({}) -%}
+      {%- set r = hv.health_report if hv.health_report is defined
+                  else health_report_missing['unreachable' if hv.health_unreachable | default(false) else 'error'] -%}
+      {%- set ns.out = ns.out | combine({host: r}) -%}
+      {%- endfor -%}
+      {{ ns.out }}
+  tasks:
+    - name: Publish the report page
+      ansible.builtin.include_role:
+        name: report_publish
+      vars:
+        report_publish_name: "{{ health_report_name }}"
+        report_publish_title: "{{ health_report_title }}"
+        report_publish_summary: >-
+          {% for host, r in health_report_by_host.items() %}{{ host.split('.') | first }} {{ r.status }}{{
+          (' (' ~ r.findings | length ~ (' finding)' if r.findings | length == 1 else ' findings)')) if r.findings else '' }}{{
+          ', ' if not loop.last else '' }}{% endfor %}
+        report_publish_changed: false
+        report_publish_failed: >-
+          {{ health_report_by_host | dict2items | selectattr('value.status', 'in', ['critical', 'error'])
+             | map(attribute='key') | list }}
+        report_publish_template: "{{ playbook_dir }}/../health_report/templates/host_health_report.html.j2"
+        report_publish_enabled: "{{ health_report_store | default(true) | bool }}"
+
+    - name: Build the Slack message
+      ansible.builtin.set_fact:
+        health_report_message: |-
+          *{{ health_report_title }}*
+          {% for host, r in health_report_by_host.items() %}
+          {{ health_report_emoji[r.status] }} *{{ host }}*: {{ r.summary }}
+          {% for finding in r.findings %}
+              • {{ finding }}
+          {% endfor %}
+          {% if r.status not in ['unreachable', 'error'] %}
+          {% if r.previous %}
+          {% if r.changes %}
+              _{{ r.changes | length }} other changes since {{ r.previous[:10] }}:_
+          {% for change in r.changes[:health_report_changes_max] %}
+              ◦ {{ change }}
+          {% endfor %}
+          {% if r.changes | length > health_report_changes_max %}
+              ◦ … and {{ r.changes | length - health_report_changes_max }} more
+          {% endif %}
+          {% endif %}
+          {% else %}
+              _first snapshot recorded; changes are reported from next week_
+          {% endif %}
+          {% endif %}
+          {% endfor %}
+          {% if report_publish_report_url is defined %}
+          <{{ report_publish_report_url }}|Full report>
+          {% endif %}
+
+    - name: Show the report
+      ansible.builtin.debug:
+        msg: "{{ health_report_message.split('\n') }}"
+
+    - name: Post the report to Slack
+      community.general.slack:
+        token: "{{ slack_notification_token }}"
+        channel: "{{ slack_channel | default('#igoucloud-aap-logs') }}"
+        msg: "{{ health_report_message }}"
+      no_log: true
+      when: health_report_slack | default(true) | bool
+
+    - name: Fail when the snapshot history could not be used
+      ansible.builtin.fail:
+        msg: "{{ health_report_history_errors | join('; ') }}"
+      when: health_report_history_errors | length > 0
