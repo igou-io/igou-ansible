@@ -50,11 +50,13 @@
 
     - name: Write the report page
       ansible.builtin.template:
-        src: report.html.j2
+        src: "{{ report_publish_template }}"
         dest: "{{ __report_publish_type_dir }}/{{ __report_publish_file }}.html"
         owner: "{{ report_publish_owner }}"
         group: "{{ report_publish_group }}"
         mode: "0644"
+      vars:
+        report_publish_run: "{{ __report_publish_report }}"
 
     - name: Write the report data
       ansible.builtin.copy:
@@ -152,11 +154,15 @@
         group: "{{ report_publish_group }}"
         mode: "0644"
 
+    - name: Return the report link
+      ansible.builtin.set_fact:
+        report_publish_report_url: "{{ report_publish_url }}/{{ report_publish_name }}/{{ __report_publish_file }}.html"
+
     - name: Publish the report link
       ansible.builtin.set_stats:
         aggregate: false
         data:
-          notify_report_url: "{{ report_publish_url }}/{{ report_publish_name }}/{{ __report_publish_file }}.html"
+          notify_report_url: "{{ report_publish_report_url }}"
 
   # A report is a by-product; losing it must not fail the maintenance run.
   rescue:

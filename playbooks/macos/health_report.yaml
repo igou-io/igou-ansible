@@ -10,9 +10,10 @@
 # Each run also records a full snapshot of every Mac (tasks/snapshot.yaml:
 # all processes, resources, disk, persistence, software, exposure, usability)
 # to s3://macos-reports/<host>/<YYYY-MM-DD>.json, compares it with the
-# previous one (tasks/snapshot_diff.yaml), and publishes the latest report as
-# a web page (macos_report_web). Settings: igou-inventory
-# group_vars/all/macos_report.yml.
+# previous one (tasks/snapshot_diff.yaml), and publishes the report page to
+# the maintenance reports site (roles/report_publish, macos_health_report).
+# Settings: igou-inventory group_vars/all/macos_report.yml and
+# group_vars/all/report_publish.yml.
 #
 # Requires the onepassword-connect-token credential on the job template: the
 # become password, the S3 keys and the Slack token resolve through 1Password
@@ -21,8 +22,8 @@
 # Variables (inventory or extra_vars):
 #   ansible_limit               host or group, default macos
 #   macos_report_slack          post the summary to Slack, default true
-#   macos_report_store          store the snapshot and publish the web page,
-#                               default true (false for a local dry run)
+#   macos_report_store          store the snapshot and publish the report
+#                               page, default true (false for a local dry run)
 #   slack_channel               default #igoucloud-aap-logs
 #   macos_disk_used_warn_pct    default 85
 #   macos_uptime_warn_days      default 30
@@ -383,18 +384,40 @@
     macos_report_changes_max: 10
     macos_report_history_errors: >-
       {{ macos_report_hosts | map('extract', hostvars, 'macos_snapshot_history_errors') | select('defined') | flatten }}
+    macos_report_unreachable:
+      status: unreachable
+      summary: asleep or off the network
+      findings: []
     macos_report_emoji:
       ok: ":large_green_circle:"
       warn: ":large_yellow_circle:"
       critical: ":red_circle:"
       unreachable: ":white_circle:"
   tasks:
+    - name: Publish the report page
+      ansible.builtin.include_role:
+        name: report_publish
+      vars:
+        report_publish_name: macos_health_report
+        report_publish_title: macOS health report
+        report_publish_summary: >-
+          {% for host in macos_report_hosts %}{% set r = hostvars[host].macos_health | default(macos_report_unreachable) %}{{
+          host }} {{ r.status }}{{ (' (' ~ r.findings | length ~ (' finding)' if r.findings | length == 1 else ' findings)'))
+          if r.findings else '' }}{{
+          ', ' if not loop.last else '' }}{% endfor %}
+        report_publish_failed: >-
+          {% set ns = namespace(hosts=[]) %}{% for host in macos_report_hosts
+          if (hostvars[host].macos_health | default(macos_report_unreachable)).status == 'critical' %}{%
+          set ns.hosts = ns.hosts + [host] %}{% endfor %}{{ ns.hosts }}
+        report_publish_template: "{{ playbook_dir }}/templates/macos_report.html.j2"
+        report_publish_enabled: "{{ macos_report_store | default(true) | bool }}"
+
     - name: Build the report
       ansible.builtin.set_fact:
         macos_report: |-
           *macOS health report*
           {% for host in macos_report_hosts %}
-          {% set r = hostvars[host].macos_health | default({'status': 'unreachable', 'summary': 'asleep or off the network', 'findings': []}) %}
+          {% set r = hostvars[host].macos_health | default(macos_report_unreachable) %}
           {{ macos_report_emoji[r.status] }} *{{ host }}*: {{ r.summary }}
           {% for finding in r.findings %}
               • {{ finding }}
@@ -415,8 +438,8 @@
           {% endif %}
           {% endif %}
           {% endfor %}
-          {% if macos_report_store | default(true) | bool %}
-          <{{ macos_report_web.url }}|Full report>
+          {% if report_publish_report_url is defined %}
+          <{{ report_publish_report_url }}|Full report>
           {% endif %}
 
     - name: Show the report
@@ -430,19 +453,6 @@
         msg: "{{ macos_report }}"
       no_log: true
       when: macos_report_slack | default(true) | bool
-
-    - name: Publish the report page
-      ansible.builtin.template:
-        src: templates/macos_report.html.j2
-        dest: "{{ macos_report_web.dir }}/index.html"
-        owner: "{{ macos_report_web.owner }}"
-        group: "{{ macos_report_web.group }}"
-        mode: "0644"
-      delegate_to: "{{ macos_report_web.host }}"
-      connection: ssh
-      become: true
-      when: macos_report_store | default(true) | bool
-      no_log: true
 
     - name: Fail when the snapshot history could not be used
       ansible.builtin.fail:

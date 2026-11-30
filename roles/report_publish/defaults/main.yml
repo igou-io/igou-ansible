@@ -7,6 +7,8 @@
 report_publish_changed: false
 report_publish_failed: []
 report_publish_sections: []
+# A caller's own page template replaces the standard section layout.
+report_publish_template: report.html.j2
 
 # Where the site lives.
 report_publish_host: localhost
