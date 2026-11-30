@@ -1,0 +1,171 @@
+---
+# aggregate: false everywhere: set_stats concatenates strings when it
+# aggregates, and callers may publish a planned-change summary earlier.
+- name: Publish the run summary
+  ansible.builtin.set_stats:
+    aggregate: false
+    data:
+      notify_summary: "{{ report_publish_summary }}"
+      notify_changed: "{{ report_publish_changed | bool }}"
+  run_once: true
+
+- name: Publish the report
+  when: report_publish_enabled | bool
+  run_once: true
+  delegate_to: "{{ report_publish_host }}"
+  connection: "{{ report_publish_connection }}"
+  become: "{{ report_publish_become }}"
+  block:
+    # Pinned once: now() re-evaluates on every use.
+    - name: Record this run
+      ansible.builtin.set_fact:
+        __report_publish_report:
+          schema_version: 1
+          name: "{{ report_publish_name }}"
+          title: "{{ report_publish_title }}"
+          status: "{{ 'failed' if report_publish_failed else ('changed' if report_publish_changed | bool else 'unchanged') }}"
+          summary: "{{ report_publish_summary }}"
+          failed: "{{ report_publish_failed }}"
+          generated_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+          job_id: "{{ __report_publish_job_id }}"
+          job_url: "{{ (report_publish_job_url ~ '/' ~ __report_publish_job_id ~ '/') if report_publish_job_url and __report_publish_job_id else '' }}"
+          sections: "{{ report_publish_sections }}"
+      vars:
+        __report_publish_job_id: "{{ awx_job_id | default(tower_job_id) | default('') | string }}"
+
+    - name: Name this run's files
+      ansible.builtin.set_fact:
+        __report_publish_type_dir: "{{ report_publish_dir }}/{{ report_publish_name }}"
+        __report_publish_file: >-
+          {{ __report_publish_report.generated_at[:4] }}/{{ __report_publish_report.generated_at | replace(':', '') }}{{
+          ('-job' ~ __report_publish_report.job_id) if __report_publish_report.job_id else '' }}
+
+    - name: Create the year directory
+      ansible.builtin.file:
+        path: "{{ __report_publish_type_dir }}/{{ __report_publish_file | dirname }}"
+        state: directory
+        owner: "{{ report_publish_owner }}"
+        group: "{{ report_publish_group }}"
+        mode: "0755"
+
+    - name: Write the report page
+      ansible.builtin.template:
+        src: report.html.j2
+        dest: "{{ __report_publish_type_dir }}/{{ __report_publish_file }}.html"
+        owner: "{{ report_publish_owner }}"
+        group: "{{ report_publish_group }}"
+        mode: "0644"
+
+    - name: Write the report data
+      ansible.builtin.copy:
+        content: "{{ __report_publish_report | to_nice_json }}\n"
+        dest: "{{ __report_publish_type_dir }}/{{ __report_publish_file }}.json"
+        owner: "{{ report_publish_owner }}"
+        group: "{{ report_publish_group }}"
+        mode: "0644"
+
+    - name: Point latest.html at this run
+      ansible.builtin.file:
+        src: "{{ __report_publish_file }}.html"
+        dest: "{{ __report_publish_type_dir }}/latest.html"
+        state: link
+        force: true
+        owner: "{{ report_publish_owner }}"
+        group: "{{ report_publish_group }}"
+
+    # The pages on disk are the record; runs.json only caches their summaries
+    # for the history page and drops entries whose page was deleted.
+    - name: Find this report type's pages
+      ansible.builtin.find:
+        paths: "{{ __report_publish_type_dir }}"
+        patterns: "*.html"
+        excludes:
+          - index.html
+          - latest.html
+        recurse: true
+      register: __report_publish_pages
+
+    - name: Read this report type's history
+      ansible.builtin.slurp:
+        src: "{{ __report_publish_type_dir }}/runs.json"
+      register: __report_publish_history
+      failed_when: false
+
+    - name: Merge this run into the history
+      ansible.builtin.set_fact:
+        __report_publish_runs: >-
+          {{ ([__report_publish_entry] + (__report_publish_previous | rejectattr('file', 'equalto', __report_publish_entry.file)))
+             | selectattr('file', 'in', __report_publish_existing)
+             | sort(attribute='generated_at', reverse=true) }}
+      vars:
+        __report_publish_entry:
+          file: "{{ __report_publish_file }}.html"
+          title: "{{ __report_publish_report.title }}"
+          status: "{{ __report_publish_report.status }}"
+          summary: "{{ __report_publish_report.summary }}"
+          generated_at: "{{ __report_publish_report.generated_at }}"
+          job_id: "{{ __report_publish_report.job_id }}"
+          job_url: "{{ __report_publish_report.job_url }}"
+        __report_publish_previous: >-
+          {{ (__report_publish_history.content | b64decode | from_json)
+             if __report_publish_history.content is defined else [] }}
+        __report_publish_existing: >-
+          {{ __report_publish_pages.files | map(attribute='path') | map('relpath', __report_publish_type_dir) | list }}
+
+    - name: Write this report type's history
+      ansible.builtin.copy:
+        content: "{{ __report_publish_runs | to_nice_json }}\n"
+        dest: "{{ __report_publish_type_dir }}/runs.json"
+        owner: "{{ report_publish_owner }}"
+        group: "{{ report_publish_group }}"
+        mode: "0644"
+
+    - name: Write this report type's history page
+      ansible.builtin.template:
+        src: history.html.j2
+        dest: "{{ __report_publish_type_dir }}/index.html"
+        owner: "{{ report_publish_owner }}"
+        group: "{{ report_publish_group }}"
+        mode: "0644"
+
+    - name: Find every report type
+      ansible.builtin.find:
+        paths: "{{ report_publish_dir }}"
+        file_type: directory
+        recurse: false
+      register: __report_publish_types
+
+    - name: Read every report type's history
+      ansible.builtin.slurp:
+        src: "{{ item.path }}/runs.json"
+      loop: "{{ __report_publish_types.files | sort(attribute='path') }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      register: __report_publish_type_histories
+      failed_when: false
+
+    - name: Write the site index
+      ansible.builtin.template:
+        src: index.html.j2
+        dest: "{{ report_publish_dir }}/index.html"
+        owner: "{{ report_publish_owner }}"
+        group: "{{ report_publish_group }}"
+        mode: "0644"
+
+    - name: Publish the report link
+      ansible.builtin.set_stats:
+        aggregate: false
+        data:
+          notify_report_url: "{{ report_publish_url }}/{{ report_publish_name }}/{{ __report_publish_file }}.html"
+
+  # A report is a by-product; losing it must not fail the maintenance run.
+  rescue:
+    - name: Note that the report was not published
+      ansible.builtin.set_stats:
+        aggregate: false
+        data:
+          notify_report_error: "{{ ansible_failed_result.msg | default('report publishing failed') }}"
+
+    - name: Warn that the report was not published
+      ansible.builtin.debug:
+        msg: "Report not published: {{ ansible_failed_result.msg | default('unknown error') }}"

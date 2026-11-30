@@ -116,6 +116,28 @@
             label: "{{ item.key }}"
           no_log: true
 
+        - name: Measure the uploaded artifacts
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            get_checksum: false
+          loop:
+            - "{{ routeros_stage.path }}/{{ routeros_backup_name }}.backup"
+            - "{{ routeros_stage.path }}/{{ inventory_hostname }}.rsc"
+          register: routeros_artifacts
+          delegate_to: localhost
+          connection: local
+
+        - name: Record this device's backup for the report
+          ansible.builtin.set_fact:
+            routeros_backup_row:
+              - "{{ inventory_hostname }}"
+              - >-
+                {{ _routeros_export.stdout_lines[0] | select('search', 'by RouterOS') | first | default('')
+                   | regex_replace('^.*by RouterOS (\\S+).*$', '\\1') }}
+              - "s3://{{ routeros_s3_bucket }}/{{ routeros_s3_prefix }}/{{ inventory_hostname }}/{{ routeros_backup_name }}.{backup,rsc}"
+              - "{{ routeros_artifacts.results[0].stat.size | human_readable }}"
+              - "{{ routeros_artifacts.results[1].stat.size | human_readable }}"
+
       always:
         - name: Remove staging directory
           ansible.builtin.file:
@@ -126,16 +148,29 @@
           changed_when: false
           when: routeros_stage.path is defined
 
-    # notify_summary/notify_changed are the run-summary contract read by the
-    # AAP slack-run-summary notification template (igou-inventory).
-    - name: Publish the run summary
-      ansible.builtin.set_stats:
-        data:
-          notify_changed: true
-          notify_summary: >-
-            RouterOS backup ({{ routeros_s3_tier }} tier):
-            {{ ansible_play_hosts | length }}/{{ ansible_play_hosts_all | length }} devices uploaded to
-            s3://{{ routeros_s3_bucket }}/{{ routeros_s3_prefix }}/ ({{ ansible_play_hosts | join(', ') }}){%
-            if ansible_play_hosts_all | difference(ansible_play_hosts) %};
-            FAILED: {{ ansible_play_hosts_all | difference(ansible_play_hosts) | join(', ') }}{% endif %}
-      run_once: true
+    - name: Publish the run summary and report
+      ansible.builtin.include_role:
+        name: report_publish
+      vars:
+        report_publish_name: routeros_backup_s3
+        report_publish_title: RouterOS backup to S3
+        report_publish_changed: true
+        report_publish_failed: "{{ ansible_play_hosts_all | difference(ansible_play_hosts) }}"
+        report_publish_summary: >-
+          RouterOS backup ({{ routeros_s3_tier }} tier):
+          {{ ansible_play_hosts | length }}/{{ ansible_play_hosts_all | length }} devices uploaded to
+          s3://{{ routeros_s3_bucket }}/{{ routeros_s3_prefix }}/ ({{ ansible_play_hosts | join(', ') }}){%
+          if ansible_play_hosts_all | difference(ansible_play_hosts) %};
+          FAILED: {{ ansible_play_hosts_all | difference(ansible_play_hosts) | join(', ') }}{% endif %}
+        report_publish_sections:
+          - title: Devices
+            note: >-
+              Objects are tagged tier={{ routeros_s3_tier }}; the bucket lifecycle policy expires them by tier.
+              The binary backup is encrypted with the backup user's password.
+            columns:
+              - Device
+              - RouterOS
+              - Objects
+              - .backup
+              - .rsc
+            rows: "{{ ansible_play_hosts | sort | map('extract', hostvars, 'routeros_backup_row') | list }}"

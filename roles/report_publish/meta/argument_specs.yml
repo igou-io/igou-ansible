@@ -1,0 +1,85 @@
+---
+argument_specs:
+  main:
+    short_description: Publish a routine job's run summary and detailed report.
+    description:
+      - >-
+        Publishes the run-summary contract read by the AAP slack-run-summary
+        notification template (notify_summary, notify_changed, and
+        notify_report_url or notify_report_error), and writes the detailed
+        report as HTML and JSON under report_publish_dir/<name>/<year>/ on
+        report_publish_host.
+      - >-
+        Rebuilds the report type's history page and the site index from the
+        files on disk, so a report deleted by hand simply drops out. Runs
+        once per play. A publishing failure never fails the job; it sets
+        notify_report_error instead.
+    options:
+      report_publish_name:
+        type: str
+        required: true
+        description: >-
+          Report type and directory name, normally the AAP template or
+          workflow name, e.g. system_update or k3s_upgrade_rk8s.
+      report_publish_title:
+        type: str
+        required: true
+        description: Human title for the report type.
+      report_publish_summary:
+        type: str
+        required: true
+        description: One line leading with what changed; also the Slack text.
+      report_publish_changed:
+        type: bool
+        default: false
+        description: Whether the run changed anything.
+      report_publish_failed:
+        type: list
+        elements: str
+        default: []
+        description: Hosts or items that failed; any entry marks the run failed.
+      report_publish_sections:
+        type: list
+        elements: dict
+        default: []
+        description: >-
+          Report body. Each entry has a title plus either columns and rows
+          (a table; rows are lists of cell values) or text (preformatted),
+          and an optional note.
+      report_publish_host:
+        type: str
+        default: localhost
+        description: Inventory host that serves the report directory.
+      report_publish_connection:
+        type: str
+        default: ssh
+        description: >-
+          Connection used for the delegated writes. Explicit because callers
+          include connection-local plays.
+      report_publish_become:
+        type: bool
+        default: true
+        description: Write the files with privilege escalation.
+      report_publish_dir:
+        type: path
+        description: Report root on report_publish_host. Required when publishing.
+      report_publish_owner:
+        type: str
+        default: root
+        description: Owner of the written files.
+      report_publish_group:
+        type: str
+        default: root
+        description: Group of the written files.
+      report_publish_url:
+        type: str
+        default: ""
+        description: Public base URL of the site, without a trailing slash.
+      report_publish_job_url:
+        type: str
+        default: ""
+        description: AAP job URL prefix; the job id is appended.
+      report_publish_enabled:
+        type: bool
+        default: true
+        description: false publishes only the run summary, no report files.

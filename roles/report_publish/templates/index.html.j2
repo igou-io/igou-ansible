@@ -1,0 +1,32 @@
+<!doctype html>
+{{ ansible_managed | comment('xml') }}
+<html lang="en">
+<head>
+{% include '_head.html.j2' %}
+<title>Maintenance reports</title>
+</head>
+<body>
+<main>
+<h1>Maintenance reports</h1>
+<div class="meta">Newest run of each routine job. Updated {{ __report_publish_report.generated_at | e }}.</div>
+<h2>Latest runs</h2>
+<div class="scroll"><table>
+<tr><th>Report</th><th>Last run (UTC)</th><th>Status</th><th>Summary</th><th>History</th></tr>
+{% for result in __report_publish_type_histories.results if result.content is defined %}
+{% set name = result.item.path | basename %}
+{% set runs = result.content | b64decode | from_json %}
+{% if runs %}
+{% set run = runs | first %}
+<tr>
+<td class="nowrap"><a href="/{{ name | urlencode }}/latest.html">{{ run.title | e }}</a></td>
+<td class="nowrap">{{ run.generated_at | replace('T', ' ') | replace('Z', '') | e }}</td>
+<td><span class="status {{ run.status }}">{{ run.status }}</span></td>
+<td>{{ run.summary | e }}</td>
+<td class="nowrap"><a href="/{{ name | urlencode }}/">{{ runs | length }} run{{ '' if runs | length == 1 else 's' }}</a></td>
+</tr>
+{% endif %}
+{% endfor %}
+</table></div>
+</main>
+</body>
+</html>

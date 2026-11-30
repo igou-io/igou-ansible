@@ -1,0 +1,9 @@
+---
+minor_changes:
+  - >-
+    report_publish - new role that publishes the run-summary contract
+    (notify_summary, notify_changed, notify_report_url) and writes a detailed
+    HTML/JSON report with history and index pages to
+    https://reports.infra.igou.systems. system-update, k3s upgrade, etcd
+    defrag, RouterOS backup and TrueNAS config backup now publish reports;
+    the system-update Slack summary shortens to per-host package counts.

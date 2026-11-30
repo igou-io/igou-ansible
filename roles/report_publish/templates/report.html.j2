@@ -1,0 +1,46 @@
+<!doctype html>
+{{ ansible_managed | comment('xml') }}
+{% set r = __report_publish_report %}
+<html lang="en">
+<head>
+{% include '_head.html.j2' %}
+<title>{{ r.title | e }} · {{ r.generated_at | e }}</title>
+</head>
+<body>
+<main>
+<nav><a href="/">All reports</a> / <a href="/{{ r.name | urlencode }}/">{{ r.title | e }}</a></nav>
+<h1>{{ r.title | e }} <span class="status {{ r.status }}">{{ r.status }}</span></h1>
+<div class="meta">{{ r.generated_at | e }}{% if r.job_url %} · <a href="{{ r.job_url | e }}">AAP job {{ r.job_id | e }}</a>{% endif %}</div>
+<div class="summary">{{ r.summary | e }}</div>
+{% if r.failed %}
+<h2>Failed</h2>
+<p class="note">See the AAP job output for the errors.</p>
+<div class="scroll"><table>
+{% for item in r.failed %}
+<tr><td>{{ item | e }}</td></tr>
+{% endfor %}
+</table></div>
+{% endif %}
+{% for section in r.sections %}
+<h2>{{ section.title | e }}</h2>
+{% if section.note is defined and section.note %}
+<p class="note">{{ section.note | e }}</p>
+{% endif %}
+{% if section.columns is defined %}
+{% if section.rows %}
+<div class="scroll"><table>
+<tr>{% for column in section.columns %}<th>{{ column | e }}</th>{% endfor %}</tr>
+{% for row in section.rows %}
+<tr>{% for cell in row %}<td>{{ cell | string | e }}</td>{% endfor %}</tr>
+{% endfor %}
+</table></div>
+{% else %}
+<p class="note">None.</p>
+{% endif %}
+{% elif section.text is defined %}
+<pre>{{ section.text | e }}</pre>
+{% endif %}
+{% endfor %}
+</main>
+</body>
+</html>

@@ -12,6 +12,10 @@
 #                     nightly schedule never mass-reboots — use the
 #                     system_patch_cycle template for update+reboot windows)
 #   update_autoremove - apt autoremove after update (default false)
+#   report_publish_enabled - false skips the web report (local dry runs)
+#
+# The last play publishes the Slack run summary and the detailed report
+# (roles/report_publish, https://reports.infra.igou.systems).
 - name: Update all systems
   hosts: "{{ ansible_limit | default('none') }}"
   become: "{{ become | default(true) }}"
@@ -39,37 +43,109 @@
 
     # Serialised entries are hashable, so difference() stays a set operation
     # over a few thousand packages instead of comparing nested dicts.
-    - name: Summarise this host's package changes
+    - name: Record this host's package changes
       ansible.builtin.set_fact:
-        system_update_line: >-
-          {% macro ver(entries) %}{{ (entries | last).version }}{{ '-' ~ (entries | last).release if (entries | last).release | default('') }}{% endmacro -%}
-          {{ inventory_hostname }}: {{ system_update_changed | length }} {{ 'pkg' if system_update_changed | length == 1 else 'pkgs' }} ({% for p in system_update_changed[:4] %}{{ p }}
-          {{ (ver(system_update_packages_before[p]) ~ '→') if p in system_update_packages_before else 'new ' }}{{ ver(ansible_facts['packages'][p]) }}{{ ', ' if not loop.last }}{% endfor %}{{ ', +' ~ (system_update_changed | length - 4) ~ ' more' if system_update_changed | length > 4 }})
-        system_update_changed_count: "{{ system_update_changed | length }}"
+        system_update_changes: >-
+          {%- set ns = namespace(rows=[]) -%}
+          {%- for p in system_update_changed -%}
+          {%- set old = system_update_packages_before[p] | last if p in system_update_packages_before else none -%}
+          {%- set new = ansible_facts['packages'][p] | last -%}
+          {%- set ns.rows = ns.rows + [[p,
+                (old.version ~ ('-' ~ old.release if old.release | default('') else '')) if old else 'new',
+                new.version ~ ('-' ~ new.release if new.release | default('') else '')]] -%}
+          {%- endfor -%}
+          {{ ns.rows }}
       vars:
         system_update_changed: >-
           {{ ansible_facts['packages'] | dict2items | map('to_json')
              | difference(system_update_packages_before | dict2items | map('to_json'))
              | map('from_json') | map(attribute='key') | sort }}
 
+    - name: Check whether Debian wants a reboot
+      ansible.builtin.stat:
+        path: /run/reboot-required
+      register: system_update_reboot_flag
+      when: ansible_facts['os_family'] == 'Debian'
+
+    # rc 1 means a reboot is needed; anything else (missing tool) is unknown.
+    - name: Check whether a Red Hat host wants a reboot
+      ansible.builtin.command:
+        argv:
+          - needs-restarting
+          - --reboothint
+      register: system_update_reboot_hint
+      changed_when: false
+      failed_when: false
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Record whether a reboot is pending
+      ansible.builtin.set_fact:
+        system_update_reboot: >-
+          {{ ('yes' if system_update_reboot_flag.stat.exists else 'no') if system_update_reboot_flag.stat is defined
+             else ({0: 'no', 1: 'yes'}[system_update_reboot_hint.rc] | default('unknown')) if system_update_reboot_hint.rc is defined
+             else 'unknown' }}
+
 - name: Report the update run
   hosts: "{{ ansible_limit | default('none') }}"
   gather_facts: false
+  vars:
+    # Hosts that failed or were unreachable earlier stay in ansible_play_hosts_all,
+    # so count against the targets and the hosts that recorded a package diff.
+    system_update_targets: "{{ query('inventory_hostnames', ansible_limit | default('none')) }}"
+    system_update_hosts: >-
+      {{ ansible_play_hosts_all | map('extract', hostvars) | selectattr('system_update_changes', 'defined')
+         | map(attribute='inventory_hostname') | sort }}
+    system_update_hosts_updated: >-
+      {{ system_update_hosts | map('extract', hostvars) | rejectattr('system_update_changes', 'equalto', [])
+         | map(attribute='inventory_hostname') | list }}
+    system_update_hosts_failed: "{{ system_update_targets | difference(system_update_hosts) | sort }}"
   tasks:
-    # notify_summary/notify_changed are the run-summary contract read by the
-    # AAP slack-run-summary notification template (igou-inventory).
-    - name: Publish the run summary
-      ansible.builtin.set_stats:
-        data:
-          notify_changed: "{{ system_update_hosts_updated | length > 0 }}"
-          notify_summary: >-
-            System update: {{ (system_update_hosts_updated | length ~ '/' ~ (ansible_play_hosts_all | length) ~ ' hosts updated packages; '
-            ~ (system_update_hosts_updated | map('extract', hostvars, 'system_update_line') | join('; ')))
-            if system_update_hosts_updated else (ansible_play_hosts_all | length) ~ (' host' if ansible_play_hosts_all | length == 1 else ' hosts') ~ ' checked, no package updates' }}{%
-            if system_update_hosts_failed %}; FAILED/UNREACHABLE: {{ system_update_hosts_failed | join(', ') }}{% endif %}
+    - name: Publish the run summary and report
+      ansible.builtin.include_role:
+        name: report_publish
       vars:
-        system_update_hosts_updated: >-
-          {{ ansible_play_hosts_all | map('extract', hostvars) | selectattr('system_update_changed_count', 'defined')
-             | rejectattr('system_update_changed_count', 'equalto', 0) | map(attribute='inventory_hostname') | list }}
-        system_update_hosts_failed: "{{ query('inventory_hostnames', ansible_limit | default('none')) | difference(ansible_play_hosts_all) }}"
-      run_once: true
+        report_publish_name: "{{ awx_job_template_name | default('system_update') }}"
+        report_publish_title: "System update ({{ awx_job_template_name | default('system_update') }})"
+        report_publish_changed: "{{ system_update_hosts_updated | length > 0 }}"
+        report_publish_failed: "{{ system_update_hosts_failed }}"
+        report_publish_summary: >-
+          System update: {{ (system_update_hosts_updated | length ~ '/' ~ (system_update_targets | length) ~ ' hosts updated '
+          ~ (system_update_hosts_updated | map('extract', hostvars, 'system_update_changes') | map('length') | sum) ~ ' packages ('
+          ~ (system_update_hosts_updated | map('split', '.') | map('first')
+             | zip(system_update_hosts_updated | map('extract', hostvars, 'system_update_changes') | map('length'))
+             | map('join', ' ') | join(', ')) ~ ')')
+          if system_update_hosts_updated else (system_update_hosts | length) ~ (' host' if system_update_hosts | length == 1 else ' hosts') ~ ' checked, no package updates' }}{%
+          if system_update_hosts_failed %}; FAILED/UNREACHABLE: {{ system_update_hosts_failed | join(', ') }}{% endif %}
+        report_publish_sections:
+          - title: Hosts
+            columns:
+              - Host
+              - OS
+              - Running kernel
+              - Packages changed
+              - Reboot needed
+            note: >-
+              {{ 'update_reboot=true: hosts that changed were rebooted after this check.'
+                 if update_reboot | default(false) | bool else 'Kernel and reboot state as of this run; nothing was rebooted.' }}
+            rows: >-
+              {%- set ns = namespace(rows=[]) -%}
+              {%- for h in system_update_hosts -%}
+              {%- set f = hostvars[h].ansible_facts -%}
+              {%- set ns.rows = ns.rows + [[h, f.distribution ~ ' ' ~ f.distribution_version, f.kernel,
+                    hostvars[h].system_update_changes | length, hostvars[h].system_update_reboot]] -%}
+              {%- endfor -%}
+              {{ ns.rows }}
+          - title: Package changes
+            columns:
+              - Host
+              - Package
+              - Before
+              - After
+            rows: >-
+              {%- set ns = namespace(rows=[]) -%}
+              {%- for h in system_update_hosts_updated -%}
+              {%- for c in hostvars[h].system_update_changes -%}
+              {%- set ns.rows = ns.rows + [[h] + c] -%}
+              {%- endfor -%}
+              {%- endfor -%}
+              {{ ns.rows }}
