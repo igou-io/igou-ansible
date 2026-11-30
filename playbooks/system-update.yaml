@@ -20,5 +20,56 @@
   vars:
     update_reboot: false
     update_autoremove: false
+  # robertdebock.update registers nothing, so the package diff for the run
+  # summary comes from package_facts snapshots around it.
+  pre_tasks:
+    - name: Snapshot installed packages before updating
+      ansible.builtin.package_facts:
+
+    - name: Keep the pre-update package set
+      ansible.builtin.set_fact:
+        system_update_packages_before: "{{ ansible_facts['packages'] }}"
+
   roles:
     - role: robertdebock.update
+
+  post_tasks:
+    - name: Snapshot installed packages after updating
+      ansible.builtin.package_facts:
+
+    # Serialised entries are hashable, so difference() stays a set operation
+    # over a few thousand packages instead of comparing nested dicts.
+    - name: Summarise this host's package changes
+      ansible.builtin.set_fact:
+        system_update_line: >-
+          {% macro ver(entries) %}{{ (entries | last).version }}{{ '-' ~ (entries | last).release if (entries | last).release | default('') }}{% endmacro -%}
+          {{ inventory_hostname }}: {{ system_update_changed | length }} pkgs ({% for p in system_update_changed[:4] %}{{ p }}
+          {{ (ver(system_update_packages_before[p]) ~ '→') if p in system_update_packages_before else 'new ' }}{{ ver(ansible_facts['packages'][p]) }}{{ ', ' if not loop.last }}{% endfor %}{{ ', +' ~ (system_update_changed | length - 4) ~ ' more' if system_update_changed | length > 4 }})
+        system_update_changed_count: "{{ system_update_changed | length }}"
+      vars:
+        system_update_changed: >-
+          {{ ansible_facts['packages'] | dict2items | map('to_json')
+             | difference(system_update_packages_before | dict2items | map('to_json'))
+             | map('from_json') | map(attribute='key') | sort }}
+
+- name: Report the update run
+  hosts: "{{ ansible_limit | default('none') }}"
+  gather_facts: false
+  tasks:
+    # notify_summary/notify_changed are the run-summary contract read by the
+    # AAP slack-run-summary notification template (igou-inventory).
+    - name: Publish the run summary
+      ansible.builtin.set_stats:
+        data:
+          notify_changed: "{{ system_update_hosts_updated | length > 0 }}"
+          notify_summary: >-
+            System update: {{ (system_update_hosts_updated | length ~ '/' ~ (ansible_play_hosts_all | length) ~ ' hosts updated packages; '
+            ~ (system_update_hosts_updated | map('extract', hostvars, 'system_update_line') | join('; ')))
+            if system_update_hosts_updated else (ansible_play_hosts_all | length) ~ ' hosts checked, no package updates' }}{%
+            if system_update_hosts_failed %}; FAILED/UNREACHABLE: {{ system_update_hosts_failed | join(', ') }}{% endif %}
+      vars:
+        system_update_hosts_updated: >-
+          {{ ansible_play_hosts_all | map('extract', hostvars) | selectattr('system_update_changed_count', 'defined')
+             | rejectattr('system_update_changed_count', 'equalto', 0) | map(attribute='inventory_hostname') | list }}
+        system_update_hosts_failed: "{{ query('inventory_hostnames', ansible_limit | default('none')) | difference(ansible_play_hosts_all) }}"
+      run_once: true

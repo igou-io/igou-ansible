@@ -47,3 +47,11 @@
       loop: "{{ etcd_defrag_pods.resources | map(attribute='metadata.name') | sort }}"
       loop_control:
         loop_var: etcd_defrag_pod
+
+    # notify_summary/notify_changed are the run-summary contract read by the
+    # AAP slack-run-summary notification template (igou-inventory).
+    - name: Publish the run summary
+      ansible.builtin.set_stats:
+        data:
+          notify_changed: "{{ etcd_defrag_changed | bool }}"
+          notify_summary: "etcd defrag ({{ etcd_defrag_max_fragmented_percent }}% gate): {{ etcd_defrag_results | join('; ') }}"

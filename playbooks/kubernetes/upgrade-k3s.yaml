@@ -100,6 +100,23 @@
       loop: "{{ ansible_play_hosts_all }}"
       changed_when: false
 
+    # Published up front so a failed run's notification still says what it
+    # was attempting; the last play replaces it with the outcome.
+    - name: Publish the planned change
+      ansible.builtin.set_stats:
+        aggregate: false
+        data:
+          notify_changed: "{{ k3s_upgrade_pending | length > 0 }}"
+          notify_summary: >-
+            k3s {{ cluster_name }}: {{ 'upgrading ' ~ (k3s_upgrade_pending | map('extract', hostvars, 'k3s_upgrade_current') | unique | join('/'))
+            ~ ' → ' ~ k3s_release_version ~ ' on ' ~ (k3s_upgrade_pending | length) ~ '/' ~ (ansible_play_hosts_all | length) ~ ' nodes'
+            if k3s_upgrade_pending else 'already on ' ~ k3s_release_version }}
+      vars:
+        k3s_upgrade_pending: >-
+          {{ ansible_play_hosts_all | map('extract', hostvars) | rejectattr('k3s_upgrade_current', 'equalto', k3s_release_version)
+             | map(attribute='inventory_hostname') | list }}
+      run_once: true
+
 - name: Upgrade the k3s server and verify API recovery
   hosts: k3s_upgrade_servers
   become: true
@@ -119,3 +136,24 @@
   tasks:
     - name: Converge the pinned worker release
       ansible.builtin.import_tasks: tasks/k3s-upgrade-node.yml
+
+- name: Report the converged cluster version
+  hosts: k3s_upgrade_servers
+  gather_facts: false
+  tasks:
+    # notify_summary/notify_changed are the run-summary contract read by the
+    # AAP slack-run-summary notification template (igou-inventory).
+    - name: Publish the run summary
+      ansible.builtin.set_stats:
+        aggregate: false
+        data:
+          notify_changed: "{{ k3s_upgrade_upgraded | length > 0 }}"
+          notify_summary: >-
+            k3s {{ cluster_name }}: {{ 'upgraded ' ~ (k3s_upgrade_upgraded | map('extract', hostvars, 'k3s_upgrade_current') | unique | join('/'))
+            ~ ' → ' ~ k3s_release_version ~ ' on ' ~ (k3s_upgrade_upgraded | length) ~ '/' ~ (k3s_upgrade_nodes | length) ~ ' nodes'
+            if k3s_upgrade_upgraded else 'already on ' ~ k3s_release_version ~ ' (' ~ (k3s_upgrade_nodes | length) ~ ' nodes), no change' }}
+      vars:
+        k3s_upgrade_nodes: "{{ groups['k3s_upgrade_servers'] + groups['k3s_upgrade_agents'] | default([]) }}"
+        k3s_upgrade_upgraded: >-
+          {{ k3s_upgrade_nodes | map('extract', hostvars) | rejectattr('k3s_upgrade_current', 'equalto', k3s_release_version)
+             | map(attribute='inventory_hostname') | list }}
