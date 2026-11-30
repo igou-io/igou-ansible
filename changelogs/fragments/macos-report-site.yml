@@ -1,0 +1,12 @@
+---
+minor_changes:
+  - >-
+    report_publish - ``report_publish_template`` takes a caller's own page
+    template, which sees the run as ``report_publish_run``; the role also
+    returns the page link as the ``report_publish_report_url`` fact.
+  - >-
+    macos/health_report - the weekly report page is published through
+    ``report_publish`` to the maintenance reports site
+    (``macos_health_report``), so every run is kept with its history, and the
+    Slack message links that run's page. ``macos_report_web`` is no longer
+    used.

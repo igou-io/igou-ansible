@@ -14,6 +14,9 @@ argument_specs:
         files on disk, so a report deleted by hand simply drops out. Runs
         once per play. A publishing failure never fails the job; it sets
         notify_report_error instead.
+      - >-
+        Once the page is written, sets the report_publish_report_url fact to
+        it, for callers that post their own message.
     options:
       report_publish_name:
         type: str
@@ -46,6 +49,16 @@ argument_specs:
           Report body. Each entry has a title plus either columns and rows
           (a table; rows are lists of cell values) or text (preformatted),
           and an optional note.
+      report_publish_template:
+        type: str
+        default: report.html.j2
+        description:
+          - >-
+            Page template. The default lays out report_publish_sections. A
+            caller with a richer page passes the path to its own template,
+            which sees the run record (name, title, status, summary,
+            generated_at, job_id, job_url) as report_publish_run plus the
+            caller's variables.
       report_publish_host:
         type: str
         default: localhost
