@@ -24,6 +24,15 @@
 #                          something newer.
 #   windows_choco_source - alternate package feed URL, e.g. an internal
 #                          Nexus/ProGet repository (optional)
+#   windows_apps_upgrade - true upgrades every entry that sets neither
+#                          version nor state to the newest feed release
+#                          (default false: such entries are only ensured
+#                          present). AAP template windows_app_upgrade sets it.
+#   report_publish_enabled - false skips the web report (local dry runs)
+#
+# The last play publishes the Slack run summary and the detailed report
+# (roles/report_publish, https://reports.infra.igou.systems): every
+# Chocolatey package whose version changed, before and after.
 #
 # Run:
 #   ansible-navigator run playbooks/windows/install_applications.yaml \
@@ -74,11 +83,18 @@
         state: present
       when: windows_choco_source is defined
 
+    - name: Snapshot installed Chocolatey packages before changes
+      chocolatey.chocolatey.win_chocolatey_facts:
+
+    - name: Keep the pre-change package set
+      ansible.builtin.set_fact:
+        windows_apps_before: "{{ ansible_chocolatey.packages }}"
+
     - name: Ensure each application is in its desired state
       chocolatey.chocolatey.win_chocolatey:
         name: "{{ item.name }}"
         version: "{{ item.version | default(omit) }}"
-        state: "{{ item.state | default('present') }}"
+        state: "{{ item.state | default('latest' if windows_apps_upgrade | default(false) | bool and item.version is not defined else 'present') }}"
         package_params: "{{ item.params | default(omit) }}"
         # Install from the internal feed when configured; omitted otherwise
         # so default behaviour (community feed) is unchanged.
@@ -100,3 +116,73 @@
              | map(attribute='package')
              | sort
              | join(', ') }}
+
+    # Only hosts that got this far carry windows_apps_changes, which is how
+    # the report play tells completed hosts from failed ones.
+    - name: Record this host's package changes
+      ansible.builtin.set_fact:
+        windows_apps_changes: >-
+          {%- set before = windows_apps_before | items2dict(key_name='package', value_name='version') -%}
+          {%- set ns = namespace(rows=[]) -%}
+          {%- for p in ansible_chocolatey.packages | sort(attribute='package') if before.get(p.package) != p.version -%}
+          {%- set ns.rows = ns.rows + [[p.package, before.get(p.package, 'new'), p.version]] -%}
+          {%- endfor -%}
+          {%- set after = ansible_chocolatey.packages | map(attribute='package') | list -%}
+          {%- for p in windows_apps_before | sort(attribute='package') if p.package not in after -%}
+          {%- set ns.rows = ns.rows + [[p.package, p.version, 'removed']] -%}
+          {%- endfor -%}
+          {{ ns.rows }}
+
+- name: Report the application run
+  hosts: localhost
+  gather_facts: false
+  vars:
+    windows_apps_targets: "{{ query('inventory_hostnames', ansible_limit | default('windows')) }}"
+    windows_apps_hosts: >-
+      {{ windows_apps_targets | select('in', hostvars) | map('extract', hostvars)
+         | selectattr('windows_apps_changes', 'defined') | map(attribute='inventory_hostname') | sort }}
+    windows_apps_hosts_changed: >-
+      {{ windows_apps_hosts | map('extract', hostvars) | rejectattr('windows_apps_changes', 'equalto', [])
+         | map(attribute='inventory_hostname') | list }}
+    windows_apps_hosts_failed: "{{ windows_apps_targets | difference(windows_apps_hosts) | sort }}"
+  tasks:
+    - name: Publish the run summary and report
+      ansible.builtin.include_role:
+        name: report_publish
+      vars:
+        report_publish_name: "{{ awx_job_template_name | default('windows_applications') }}"
+        report_publish_title: "Windows applications ({{ awx_job_template_name | default('windows_applications') }})"
+        report_publish_changed: "{{ windows_apps_hosts_changed | length > 0 }}"
+        report_publish_failed: "{{ windows_apps_hosts_failed }}"
+        report_publish_summary: >-
+          Windows apps: {% for h in windows_apps_hosts_changed %}{{ h.split('.') | first }}:
+          {% for c in hostvars[h].windows_apps_changes %}{{ c[0] }} {{ c[1] }} -> {{ c[2] }}{{ ', ' if not loop.last else '' }}{% endfor %}{{
+          '; ' if not loop.last else '' }}{% else %}{{ windows_apps_hosts | length }}{{ ' host' if windows_apps_hosts | length == 1 else ' hosts' }}
+          checked, no package changes{% endfor %}{%
+          if windows_apps_hosts_failed %}; FAILED/UNREACHABLE: {{ windows_apps_hosts_failed | join(', ') }}{% endif %}
+        report_publish_sections:
+          - title: Hosts
+            columns:
+              - Host
+              - Chocolatey packages
+              - Changed
+            rows: >-
+              {%- set ns = namespace(rows=[]) -%}
+              {%- for h in windows_apps_hosts -%}
+              {%- set ns.rows = ns.rows + [[h, hostvars[h].ansible_chocolatey.packages | length, hostvars[h].windows_apps_changes | length]] -%}
+              {%- endfor -%}
+              {{ ns.rows }}
+          - title: Package changes
+            columns:
+              - Host
+              - Package
+              - Before
+              - After
+            rows: >-
+              {%- set ns = namespace(rows=[]) -%}
+              {%- for h in windows_apps_hosts_changed -%}
+              {%- for c in hostvars[h].windows_apps_changes -%}
+              {%- set ns.rows = ns.rows + [[h] + c] -%}
+              {%- endfor -%}
+              {%- endfor -%}
+              {{ ns.rows }}
