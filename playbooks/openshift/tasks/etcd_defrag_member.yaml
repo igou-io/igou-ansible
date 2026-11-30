@@ -76,3 +76,17 @@
               else (etcd_defrag_db_size | int | human_readable) ~ ', under threshold, skipped')
          ] }}
     etcd_defrag_changed: "{{ etcd_defrag_changed | default(false) or etcd_defrag_post is not skipped }}"
+    etcd_defrag_rows: >-
+      {{ etcd_defrag_rows | default([]) + [[
+           etcd_defrag_pod,
+           etcd_defrag_member_status.version,
+           'yes' if etcd_defrag_member_status.leader == etcd_defrag_member_status.header.member_id else 'no',
+           etcd_defrag_fragmented_percent ~ '%',
+           etcd_defrag_db_size | int | human_readable,
+           etcd_defrag_db_in_use | int | human_readable,
+           'defragmented' if etcd_defrag_post is not skipped else 'skipped, under threshold',
+           ((etcd_defrag_post.stdout | from_json | first).Status.dbSize | int | human_readable) if etcd_defrag_post is not skipped else '',
+           etcd_defrag_member_status.errors | default([]) | join('; ')
+         ]] }}
+  vars:
+    etcd_defrag_member_status: "{{ (etcd_defrag_status.stdout | from_json | first).Status }}"

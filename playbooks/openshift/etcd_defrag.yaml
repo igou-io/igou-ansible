@@ -14,6 +14,8 @@
 #
 # Auth: K8S_AUTH_* env vars injected by the etcd-defrag-token AAP
 # credential (SA etcd-defrag, pod read + exec in openshift-etcd only).
+# Publishing the report (roles/report_publish) writes to TrueNAS over SSH,
+# so the template also carries the ansible_user_ed25519 machine credential.
 - name: Defragment etcd members over the fragmentation threshold
   hosts: "{{ host | default('localhost') }}"
   connection: local
@@ -48,10 +50,27 @@
       loop_control:
         loop_var: etcd_defrag_pod
 
-    # notify_summary/notify_changed are the run-summary contract read by the
-    # AAP slack-run-summary notification template (igou-inventory).
-    - name: Publish the run summary
-      ansible.builtin.set_stats:
-        data:
-          notify_changed: "{{ etcd_defrag_changed | bool }}"
-          notify_summary: "etcd defrag ({{ etcd_defrag_max_fragmented_percent }}% gate): {{ etcd_defrag_results | join('; ') }}"
+    - name: Publish the run summary and report
+      ansible.builtin.include_role:
+        name: report_publish
+      vars:
+        report_publish_name: openshift_etcd_defrag
+        report_publish_title: OpenShift etcd defrag
+        report_publish_changed: "{{ etcd_defrag_changed | bool }}"
+        report_publish_summary: "etcd defrag ({{ etcd_defrag_max_fragmented_percent }}% gate): {{ etcd_defrag_results | join('; ') }}"
+        report_publish_sections:
+          - title: Members
+            note: >-
+              Defragments a member at {{ etcd_defrag_max_fragmented_percent }}% fragmentation or more with a database of
+              at least {{ etcd_defrag_min_db_bytes | int | human_readable }}, waiting {{ etcd_defrag_wait_seconds }}s after each.
+            columns:
+              - Member
+              - etcd
+              - Leader
+              - Fragmented
+              - DB size
+              - In use
+              - Action
+              - DB size after
+              - Errors
+            rows: "{{ etcd_defrag_rows }}"

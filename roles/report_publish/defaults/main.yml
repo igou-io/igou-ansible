@@ -1,0 +1,21 @@
+---
+# report_publish - publish a routine job's run summary and detailed report.
+# Site settings (host, dir, url, ownership, AAP job URL) come from inventory:
+# igou-inventory group_vars/all/report_publish.yml.
+
+# Report detail; the caller sets name, title, summary and sections.
+report_publish_changed: false
+report_publish_failed: []
+report_publish_sections: []
+
+# Where the site lives.
+report_publish_host: localhost
+report_publish_connection: ssh
+report_publish_become: true
+report_publish_owner: root
+report_publish_group: root
+report_publish_url: ""
+report_publish_job_url: ""
+
+# false publishes only the Slack run summary (local dry runs).
+report_publish_enabled: true
