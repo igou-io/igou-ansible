@@ -102,3 +102,15 @@
         msg: >-
           {{ truenas_config_stored.files | length }} bundle(s) present before
           prune; retention is {{ truenas_config_backup_retention }}.
+
+    # Read the name back from the stat result: truenas_config_backup_file is a
+    # lazily evaluated pipe lookup, so re-templating it yields a new timestamp.
+    - name: Publish the run summary
+      ansible.builtin.set_stats:
+        data:
+          notify_changed: true
+          notify_summary: >-
+            TrueNAS config backup: saved {{ truenas_config_stat.stat.path | basename }}
+            ({{ truenas_config_stat.stat.size | human_readable }});
+            {{ [truenas_config_stored.files | length, truenas_config_backup_retention | int] | min }} retained,
+            {{ [truenas_config_stored.files | length - truenas_config_backup_retention | int, 0] | max }} pruned
