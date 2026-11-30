@@ -25,9 +25,13 @@
   gather_facts: false
   become: true
   vars:
-    truenas_config_backup_file: "truenas-config-{{ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ') }}.tar"
     truenas_config_backup_retention: 30
   tasks:
+    # A pipe lookup in play vars re-templates on every use, so each task saw a
+    # new timestamp and the download wrote a file the later tasks never found.
+    - name: Fix the bundle file name for this run
+      ansible.builtin.set_fact:
+        truenas_config_backup_file: "truenas-config-{{ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ') }}.tar"
 
     - name: Ensure the backup directory exists
       ansible.builtin.file:
@@ -59,7 +63,10 @@
           - --insecure
           - --output
           - "{{ truenas_config_backup_dir }}/{{ truenas_config_backup_file }}"
-          - "https://127.0.0.1{{ truenas_config_download_url }}"
+          # The UI's IPv4 listeners bind only to its configured ui_address
+          # list, never 127.0.0.1; localhost resolves to ::1, which the
+          # [::]:443 listener serves.
+          - "https://localhost{{ truenas_config_download_url }}"
       changed_when: true
 
     - name: Restrict the bundle to root
@@ -103,14 +110,14 @@
           {{ truenas_config_stored.files | length }} bundle(s) present before
           prune; retention is {{ truenas_config_backup_retention }}.
 
-    # Read the name back from the stat result: truenas_config_backup_file is a
-    # lazily evaluated pipe lookup, so re-templating it yields a new timestamp.
+    # notify_summary/notify_changed are the run-summary contract read by the
+    # AAP slack-run-summary notification template (igou-inventory).
     - name: Publish the run summary
       ansible.builtin.set_stats:
         data:
           notify_changed: true
           notify_summary: >-
-            TrueNAS config backup: saved {{ truenas_config_stat.stat.path | basename }}
+            TrueNAS config backup: saved {{ truenas_config_backup_file }}
             ({{ truenas_config_stat.stat.size | human_readable }});
             {{ [truenas_config_stored.files | length, truenas_config_backup_retention | int] | min }} retained,
             {{ [truenas_config_stored.files | length - truenas_config_backup_retention | int, 0] | max }} pruned
