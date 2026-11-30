@@ -1,0 +1,11 @@
+---
+minor_changes:
+  - >-
+    linux/health_report, windows/health_report - new weekly health reports
+    modelled on the macOS one. Each collects resources, storage and disk
+    health, processes, listeners, accounts, startup items, software, pending
+    updates, security settings and the past week's crash and kernel events;
+    stores a snapshot in ``s3://host-reports``; reports changes since the
+    previous snapshot; publishes the page through ``report_publish``; and
+    posts its own Slack summary. The shared tasks, report play and page
+    template live in ``playbooks/health_report/``.

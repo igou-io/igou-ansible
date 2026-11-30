@@ -1,0 +1,18 @@
+---
+# End a host that does not answer instead of failing the job; the report
+# shows it as unreachable (health_unreachable).
+- name: Check that the host answers
+  ansible.builtin.wait_for_connection:
+    timeout: "{{ health_connect_timeout | default(30) }}"
+  register: health_connection
+  ignore_errors: true
+  ignore_unreachable: true
+
+- name: Mark the host unreachable
+  ansible.builtin.set_fact:
+    health_unreachable: true
+  when: health_connection is failed or health_connection is unreachable
+
+- name: Skip an unreachable host
+  ansible.builtin.meta: end_host
+  when: health_unreachable | default(false)

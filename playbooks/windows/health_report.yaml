@@ -1,0 +1,321 @@
+---
+# Weekly health report and security audit for the Windows hosts (AAP
+# template windows_health_report, schedule windows_health_report_weekly).
+# Read-only: Windows Update is searched, not installed.
+#
+# Collects resources, volumes and physical-disk health, processes,
+# listeners, local accounts, startup items (auto-start services, non-Microsoft
+# scheduled tasks, Run keys, Startup folders), installed programs, pending
+# updates, security settings (Defender, firewall, UAC, SMBv1, Secure Boot,
+# BitLocker, RDP, the WinRM listener certificate) and the past week's
+# crash/shutdown events, then hands the snapshot to the shared health_report
+# tasks: they compare it with last week's snapshot in s3://host-reports,
+# record findings, publish the page to the maintenance reports site and post
+# to Slack. A host that is off or asleep is reported, not failed.
+#
+# Requires the onepassword-connect-token credential (PSRP password, S3 keys,
+# Slack token) and the SSH machine credential (report page on TrueNAS).
+#
+# Variables (inventory or extra_vars):
+#   ansible_limit             host or group, default windows
+#   health_report_slack       post the summary to Slack, default true
+#   health_report_store       store snapshots and publish the page, default
+#                             true (false for a local dry run)
+#   slack_channel             default #igoucloud-aap-logs
+#   windows_health_cert_warn_days  WinRM certificate warning, default 60
+#   thresholds                playbooks/health_report/vars/main.yml
+- name: Collect Windows health and security state
+  hosts: "{{ ansible_limit | default('windows') }}"
+  gather_facts: false
+  vars_files:
+    - ../health_report/vars/main.yml
+  vars:
+    windows_health_cert_warn_days: 60
+  tasks:
+    - name: Skip unreachable hosts
+      ansible.builtin.import_tasks: ../health_report/tasks/reachable.yaml
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Read resources and storage
+      ansible.windows.win_powershell:
+        depth: 4
+        script: |
+          $ErrorActionPreference = 'Stop'
+          $os = Get-CimInstance Win32_OperatingSystem
+          $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+          $page = Get-CimInstance Win32_PageFileUsage
+          [PSCustomObject]@{
+            caption = $os.Caption
+            display_version = $cv.DisplayVersion
+            build = "$($cv.CurrentBuild).$($cv.UBR)"
+            total_mb = [math]::Round($os.TotalVisibleMemorySize / 1024)
+            free_mb = [math]::Round($os.FreePhysicalMemory / 1024)
+            swap_used_mb = [int](($page | Measure-Object CurrentUsage -Sum).Sum)
+            cpu_pct = [int]((Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average)
+            volumes = @(Get-Volume | Where-Object { $_.DriveType -eq 'Fixed' -and $_.DriveLetter -and $_.Size -gt 0 } | ForEach-Object {
+              [PSCustomObject]@{ mount = "$($_.DriveLetter):"; fstype = $_.FileSystemType; size = $_.Size; free = $_.SizeRemaining } })
+            disks = @(Get-PhysicalDisk | ForEach-Object {
+              $r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+              [PSCustomObject]@{
+                device = "disk$($_.DeviceId)"; model = $_.FriendlyName; media = "$($_.MediaType) $($_.BusType)"
+                health = "$($_.HealthStatus)"; operational = ($_.OperationalStatus -join ', ')
+                temperature = $r.Temperature; wear = $r.Wear } })
+          }
+      register: windows_health_resources
+      changed_when: false
+
+    # no_log keeps the unredacted command lines out of the AAP job events.
+    - name: List every process with its command line
+      ansible.windows.win_powershell:
+        script: |
+          $owners = @{}
+          Get-Process -IncludeUserName | ForEach-Object { $owners[$_.Id] = @($_.UserName, $_.CPU) }
+          Get-CimInstance Win32_Process | ForEach-Object {
+            $o = $owners[[int]$_.ProcessId]
+            [PSCustomObject]@{
+              pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId
+              user = if ($o) { "$($o[0])" } else { '' }
+              cpu = if ($o -and $o[1]) { [math]::Round($o[1], 1) } else { 0 }
+              mem_mb = [math]::Round($_.WorkingSetSize / 1MB, 1)
+              command = if ($_.CommandLine) { $_.CommandLine } else { "$($_.Name)" } }
+          }
+      register: windows_health_ps
+      changed_when: false
+      no_log: true
+
+    - name: List listening sockets
+      ansible.windows.win_powershell:
+        script: |
+          $names = @{}
+          Get-Process | ForEach-Object { $names[$_.Id] = $_.ProcessName }
+          Get-NetTCPConnection -State Listen | ForEach-Object {
+            [PSCustomObject]@{ proto = 'tcp'; address = $_.LocalAddress; port = [int]$_.LocalPort; pid = [int]$_.OwningProcess; process = $names[[int]$_.OwningProcess] } }
+          Get-NetUDPEndpoint | ForEach-Object {
+            [PSCustomObject]@{ proto = 'udp'; address = $_.LocalAddress; port = [int]$_.LocalPort; pid = [int]$_.OwningProcess; process = $names[[int]$_.OwningProcess] } }
+      register: windows_health_listeners
+      changed_when: false
+
+    - name: Read local accounts and administrators
+      ansible.windows.win_powershell:
+        script: |
+          [PSCustomObject]@{
+            users = @(Get-LocalUser | Where-Object Enabled | ForEach-Object Name | Sort-Object)
+            admins = @(Get-LocalGroupMember -SID S-1-5-32-544 | ForEach-Object Name | Sort-Object)
+          }
+      register: windows_health_accounts
+      changed_when: false
+
+    - name: Read services
+      ansible.windows.win_service_info:
+      register: windows_health_services
+
+    - name: List scheduled tasks, Run keys and Startup folder items
+      ansible.windows.win_powershell:
+        script: |
+          Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' -and $_.State -ne 'Disabled' } | ForEach-Object {
+            [PSCustomObject]@{ kind = 'scheduled task'; name = "$($_.TaskPath)$($_.TaskName)"
+              command = (($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)".Trim() }) -join '; ') } }
+          $hives = @('HKLM:') + @(Get-ChildItem Registry::HKEY_USERS | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::$($_.Name)" })
+          foreach ($h in $hives) {
+            foreach ($k in @('Run', 'RunOnce')) {
+              foreach ($p in @("$h\SOFTWARE\Microsoft\Windows\CurrentVersion\$k", "$h\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\$k")) {
+                $item = Get-ItemProperty -Path $p -ErrorAction SilentlyContinue
+                if ($item) {
+                  $item.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object {
+                    [PSCustomObject]@{ kind = "registry $k"; name = "$(($p -replace 'Registry::HKEY_USERS', 'HKU') -replace '\\SOFTWARE\\(WOW6432Node\\)?Microsoft\\Windows\\CurrentVersion', '')\$($_.Name)"; command = "$($_.Value)" } } } } } }
+          $folders = @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup") + @(Get-ChildItem 'C:\Users' -Directory | ForEach-Object { "$($_.FullName)\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup" })
+          foreach ($f in $folders) {
+            Get-ChildItem -Path $f -File -ErrorAction SilentlyContinue | Where-Object Name -ne 'desktop.ini' | ForEach-Object {
+              [PSCustomObject]@{ kind = 'startup folder'; name = $_.FullName; command = '' } } }
+      register: windows_health_persistence
+      changed_when: false
+      # Task arguments and Run values can carry secrets; redacted below.
+      no_log: true
+
+    - name: List installed programs
+      ansible.windows.win_powershell:
+        script: |
+          $paths = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') +
+            @(Get-ChildItem Registry::HKEY_USERS | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::$($_.Name)\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" })
+          Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -and -not $_.SystemComponent -and -not $_.ParentKeyName } |
+            Sort-Object DisplayName -Unique |
+            ForEach-Object { [PSCustomObject]@{ name = $_.DisplayName.Trim(); version = "$($_.DisplayVersion)" } }
+      register: windows_health_software
+      changed_when: false
+
+    - name: Search for pending updates
+      ansible.windows.win_updates:
+        state: searched
+      register: windows_health_updates
+
+    - name: Read the security settings
+      ansible.windows.win_powershell:
+        script: |
+          function Invoke-Safe($b) { try { & $b } catch { $null } }
+          $mp = Invoke-Safe { Get-MpComputerStatus }
+          $fw = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled } | ForEach-Object Name)
+          $lua = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA
+          $smb1 = Invoke-Safe { (Get-SmbServerConfiguration).EnableSMB1Protocol }
+          $sb = Invoke-Safe { Confirm-SecureBootUEFI }
+          $bl = Invoke-Safe { (Get-BitLockerVolume -MountPoint $env:SystemDrive).ProtectionStatus }
+          $rdp = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server').fDenyTSConnections -eq 0
+          $cert = Get-ChildItem WSMan:\localhost\Listener | Where-Object { $_.Keys -contains 'Transport=HTTPS' } | ForEach-Object {
+            $t = (Get-ChildItem $_.PSPath | Where-Object Name -eq 'CertificateThumbprint').Value
+            Get-Item "Cert:\LocalMachine\My\$t" -ErrorAction SilentlyContinue } | Select-Object -First 1
+          $reboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+            (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+          [PSCustomObject]@{
+            defender_realtime = [bool]$mp.RealTimeProtectionEnabled
+            defender_signature_age = if ($mp) { [int]$mp.AntivirusSignatureAge } else { -1 }
+            firewall_off = $fw
+            uac = $lua -eq 1
+            smb1 = [bool]$smb1
+            secure_boot = "$sb"
+            bitlocker = "$bl"
+            rdp = $rdp
+            winrm_cert_days = if ($cert) { [int]($cert.NotAfter - (Get-Date)).TotalDays } else { -1 }
+            reboot_pending = $reboot
+          }
+      register: windows_health_security
+      changed_when: false
+
+    - name: Read the past week's crash, shutdown and hardware events
+      ansible.windows.win_powershell:
+        script: |
+          $since = (Get-Date).AddDays(-7)
+          $queries = @(
+            @{ LogName = 'System'; Id = 41, 6008; StartTime = $since },
+            @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $since },
+            @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $since },
+            @{ LogName = 'Application'; ProviderName = 'Application Error', 'Application Hang'; Id = 1000, 1002; StartTime = $since })
+          foreach ($q in $queries) {
+            Get-WinEvent -FilterHashtable $q -MaxEvents 200 -ErrorAction SilentlyContinue | ForEach-Object {
+              $kind = switch ($_.Id) { 41 { 'unexpected_shutdown' } 6008 { 'unexpected_shutdown' } 1001 { 'panic' } 1000 { 'crash' } 1002 { 'crash' } default { 'hardware' } }
+              $source = if ($_.Id -in 1000, 1002) { "$($_.Properties[0].Value)" } else { $_.ProviderName }
+              [PSCustomObject]@{ time = $_.TimeCreated.ToString('yyyy-MM-dd HH:mm'); kind = $kind; source = $source
+                message = ("$($_.Message)" -split "`r?`n")[0] } } }
+      register: windows_health_events
+      changed_when: false
+
+    - name: Build the snapshot
+      vars:
+        __r: "{{ windows_health_resources.output[0] }}"
+        __s: "{{ windows_health_security.output[0] }}"
+        __a: "{{ windows_health_accounts.output[0] }}"
+      ansible.builtin.set_fact:
+        health_snapshot:
+          collected_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+          os: "{{ __r.caption | regex_replace('^Microsoft ', '') }} {{ __r.display_version }} build {{ __r.build }}"
+          kernel: "NT {{ ansible_facts['distribution_version'] }} {{ ansible_facts['architecture'] }}"
+          hardware: >-
+            {{ ansible_facts['system_vendor'] | default('') }} {{ ansible_facts['product_name'] | default('') }}
+            ({{ ansible_facts['processor'][2] | default(ansible_facts['processor_count']) | trim }})
+          uptime_days: "{{ ((ansible_facts['uptime_seconds'] | int) / 86400) | int }}"
+          booted_at: "{{ ansible_facts['lastboot'][:16] }}"
+          load: "CPU {{ __r.cpu_pct }}%"
+          memory:
+            total_mb: "{{ __r.total_mb }}"
+            free_pct: "{{ (100 * __r.free_mb / __r.total_mb) | round(1) }}"
+            swap_used_mb: "{{ __r.swap_used_mb }}"
+          volumes: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for v in __r.volumes -%}
+            {%- set ns.out = ns.out + [{'mount': v.mount, 'fstype': v.fstype, 'size_gb': (v.size / 1073741824) | round(1),
+                  'free_gb': (v.free / 1073741824) | round(1), 'used_pct': (100 * (v.size - v.free) / v.size) | round(1)}] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          disks: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for d in __r.disks -%}
+            {%- set ns.out = ns.out + [{'device': d.device, 'model': d.model, 'health': d.health, 'ok': d.health == 'Healthy',
+                  'detail': d.media ~ ', ' ~ d.operational ~ (', ' ~ d.temperature ~ ' C' if d.temperature else '')
+                            ~ (', wear ' ~ d.wear ~ '%' if d.wear is not none else '')}] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          cpu_label: CPU s
+          processes: >-
+            {%- set ns = namespace(rows=[], cmd='') -%}
+            {%- for p in windows_health_ps.output if 'AnsiballZ_' not in p.command -%}
+            {%- set ns.cmd = p.command | trim -%}
+            {%- for r in health_redactions -%}{%- set ns.cmd = ns.cmd | regex_replace(r.pattern, r.replace) -%}{%- endfor -%}
+            {%- set ns.rows = ns.rows + [p | combine({'command': ns.cmd[:health_command_max | int]})] -%}
+            {%- endfor -%}
+            {{ ns.rows | sort(attribute='cpu', reverse=true) }}
+          listeners: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for l in windows_health_listeners.output -%}
+            {%- set ns.out = ns.out + [l | combine({'process': l.process | default('', true),
+                  'loopback': l.address is match('^(127\.|::1$)')})] -%}
+            {%- endfor -%}
+            {{ ns.out | unique }}
+          accounts:
+            users: "{{ __a.users }}"
+            admins: "{{ __a.admins }}"
+          persistence: >-
+            {%- set ns = namespace(out=[], cmd='') -%}
+            {%- for svc in windows_health_services.services if svc.start_mode in ['auto', 'delayed'] -%}
+            {%- set ns.out = ns.out + [{'kind': 'service', 'name': svc.name, 'command': svc.path | default('', true)}] -%}
+            {%- endfor -%}
+            {%- for p in windows_health_persistence.output -%}
+            {%- set ns.cmd = p.command -%}
+            {%- for r in health_redactions -%}{%- set ns.cmd = ns.cmd | regex_replace(r.pattern, r.replace) -%}{%- endfor -%}
+            {%- set ns.out = ns.out + [p | combine({'command': ns.cmd[:health_command_max | int]})] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          software: "{{ windows_health_software.output }}"
+          updates:
+            pending: "{{ windows_health_updates.updates | default({}) | dict2items | map(attribute='value.title') | list }}"
+            reboot_required: "{{ __s.reboot_pending | bool or windows_health_updates.reboot_required | default(false) }}"
+          security:
+            - name: Defender real-time protection
+              value: "{{ 'on' if __s.defender_realtime else 'off' }}"
+              ok: "{{ __s.defender_realtime | bool }}"
+              level: critical
+            - name: Defender signatures
+              value: "{{ __s.defender_signature_age }} days old"
+              ok: "{{ 0 <= __s.defender_signature_age | int <= 3 }}"
+              level: warn
+            - name: Firewall
+              value: "{{ ('off for ' ~ __s.firewall_off | join(', ')) if __s.firewall_off else 'on for all profiles' }}"
+              ok: "{{ __s.firewall_off | length == 0 }}"
+              level: critical
+            - name: UAC
+              value: "{{ 'on' if __s.uac else 'off' }}"
+              ok: "{{ __s.uac | bool }}"
+              level: warn
+            - name: SMBv1 server
+              value: "{{ 'enabled' if __s.smb1 else 'disabled' }}"
+              ok: "{{ not __s.smb1 | bool }}"
+              level: warn
+            - name: Secure Boot
+              value: "{{ {'True': 'on', 'False': 'off'}[__s.secure_boot] | default('not supported') }}"
+              ok: "{{ __s.secure_boot == 'True' }}"
+              level: warn
+            - name: BitLocker on the system drive
+              value: "{{ __s.bitlocker or 'not available' }}"
+              ok: "{{ __s.bitlocker == 'On' }}"
+              level: info
+            - name: Remote Desktop
+              value: "{{ 'enabled' if __s.rdp else 'disabled' }}"
+              ok: "{{ not __s.rdp | bool }}"
+              level: info
+            - name: WinRM HTTPS certificate
+              value: "{{ ('expires in ' ~ __s.winrm_cert_days ~ ' days') if __s.winrm_cert_days | int >= 0 else 'not found' }}"
+              ok: "{{ __s.winrm_cert_days | int >= windows_health_cert_warn_days | int }}"
+              level: "{{ 'critical' if __s.winrm_cert_days | int < 14 else 'warn' }}"
+          events: "{{ windows_health_events.output }}"
+          failed_services: []
+      no_log: true
+
+    - name: Compare, record findings and store the snapshot
+      ansible.builtin.import_tasks: ../health_report/tasks/analyze.yaml
+
+- name: Report Windows health
+  ansible.builtin.import_playbook: ../health_report/report.yaml
+  vars:
+    health_report_name: windows_health_report
+    health_report_title: Windows health report
+    health_report_limit: windows
