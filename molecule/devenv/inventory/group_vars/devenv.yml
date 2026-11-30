@@ -4,9 +4,9 @@ devenv_full_toolset: false
 devenv_tailscale_enabled: false
 docker_data_root: /home/docker-data
 docker_prune_on_calendar: "Sun *-*-* 05:00:00"
-devenv_repo_version: v2026.11.21
-devenv_image: ghcr.io/igou-io/igou-devenv:2026.11.24@sha256:742b49d04295c5571320dbb0917e144911f726afc4c4de4536d1ab8b1f7777c9
-devenv_expected_image_revision: bc6a4d25c35234543982dea9d6525b5a4e9c9f2d
+devenv_repo_version: v2026.11.30
+devenv_image: ghcr.io/igou-io/igou-devenv:2026.11.30@sha256:8366a90d6dc00be9239757ebc6500ca884253b1f8d31e8dc35f4fa588d8f510a
+devenv_expected_image_revision: aba5b71acda5853cde595efcf3a72caf661249e5
 devenv_backup_destination: file
 devenv_restore_source: file
 devenv_archive_file: "{{ molecule_ephemeral_directory }}/devenv-agent-state.tar.gz"
