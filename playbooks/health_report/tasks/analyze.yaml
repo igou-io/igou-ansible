@@ -1,0 +1,201 @@
+---
+# Shared second half of the Linux and Windows health reports. Takes the
+# health_snapshot an OS collector built (schema in the comment below) plus
+# health_os_findings (a list of {level, message, found}), compares it with
+# last week's snapshot, records findings, sets health_report for the report
+# play, and stores the snapshot.
+#
+# health_snapshot:
+#   collected_at, os, kernel, hardware, booted_at, uptime_days, load
+#   memory:      {total_mb, free_pct, swap_used_mb}
+#   volumes:     [{mount, fstype, size_gb, free_gb, used_pct}]
+#   disks:       [{device, model, health, ok, detail}]
+#   processes:   [{pid, ppid, user, cpu, mem_mb, command}]; cpu_label
+#   listeners:   [{proto, address, port, process, pid, loopback}]
+#   accounts:    {users: [names], admins: [names]}
+#   persistence: [{kind, name, command}]
+#   software:    [{name, version}]
+#   updates:     {pending: [titles], reboot_required: bool}
+#   security:    [{name, ok, value, level: critical|warn|info}]
+#   events:      [{time, kind, source, message}], past 7 days; kinds: panic,
+#                unexpected_shutdown, oom, hardware, crash, kernel_error
+#   failed_services: [names]
+- name: Fetch the previous snapshot
+  ansible.builtin.include_tasks: history.yaml
+  vars:
+    health_history_action: fetch
+  when: health_report_store | default(true) | bool
+
+- name: Compare this week's snapshot with the previous one
+  vars:
+    __cur: "{{ health_snapshot }}"
+    __prev: "{{ health_snapshot_previous | default({}) }}"
+    __listen: >-
+      {%- set ns = namespace(cur=[], prev=[]) -%}
+      {%- for side in ['cur', 'prev'] -%}
+      {%- for l in (__cur if side == 'cur' else __prev).listeners | default([]) | rejectattr('loopback')
+            if l.proto.startswith('tcp') or l.port | int < health_udp_ephemeral_port | int -%}
+      {%- set item = l.proto ~ '/' ~ l.port ~ ' ' ~ l.process -%}
+      {%- if side == 'cur' -%}{%- set ns.cur = ns.cur + [item] -%}{%- else -%}{%- set ns.prev = ns.prev + [item] -%}{%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ {'cur': ns.cur | unique | sort, 'prev': ns.prev | unique | sort} }}
+    __persist_cur: >-
+      {{ __cur.persistence | map(attribute='kind') | zip(__cur.persistence | map(attribute='name')) | map('join', ': ')
+         | zip(__cur.persistence | map(attribute='command')) | community.general.dict }}
+    __persist_prev: >-
+      {{ __prev.persistence | default([]) | map(attribute='kind') | zip(__prev.persistence | default([]) | map(attribute='name'))
+         | map('join', ': ') | zip(__prev.persistence | default([]) | map(attribute='command')) | community.general.dict }}
+    __soft_cur: "{{ __cur.software | items2dict(key_name='name', value_name='version') }}"
+    __soft_prev: "{{ __prev.software | default([]) | items2dict(key_name='name', value_name='version') }}"
+    __vol_prev: "{{ __prev.volumes | default([]) | items2dict(key_name='mount', value_name='used_pct') }}"
+    __sets:
+      - area: exposure
+        what: network listener
+        cur: "{{ __listen.cur }}"
+        prev: "{{ __listen.prev }}"
+        added: warn
+        removed: info
+      - area: accounts
+        what: admin
+        cur: "{{ __cur.accounts.admins }}"
+        prev: "{{ __prev.accounts.admins | default([]) }}"
+        added: critical
+        removed: warn
+      - area: accounts
+        what: account
+        cur: "{{ __cur.accounts.users }}"
+        prev: "{{ __prev.accounts.users | default([]) }}"
+        added: warn
+        removed: warn
+      - area: persistence
+        what: startup item
+        cur: "{{ __persist_cur.keys() | sort }}"
+        prev: "{{ __persist_prev.keys() | sort }}"
+        added: warn
+        removed: info
+  ansible.builtin.set_fact:
+    health_changes: >-
+      {%- set ns = namespace(out=[]) -%}
+      {%- if __prev | length > 0 -%}
+      {%- for s in __sets -%}
+      {%- for x in s.cur | difference(s.prev) -%}
+      {%- set ns.out = ns.out + [{'level': s.added, 'area': s.area, 'text': 'new ' ~ s.what ~ ': ' ~ x}] -%}
+      {%- endfor -%}
+      {%- for x in s.prev | difference(s.cur) -%}
+      {%- set ns.out = ns.out + [{'level': s.removed, 'area': s.area, 'text': s.what ~ ' removed: ' ~ x}] -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- for name, command in __persist_cur.items() if name in __persist_prev and __persist_prev[name] != command -%}
+      {%- set ns.out = ns.out + [{'level': 'warn', 'area': 'persistence',
+                                  'text': name ~ ' now runs ' ~ command ~ ' (was ' ~ __persist_prev[name] ~ ')'}] -%}
+      {%- endfor -%}
+      {%- for name in __soft_cur.keys() | difference(__soft_prev.keys()) | sort -%}
+      {%- set ns.out = ns.out + [{'level': 'info', 'area': 'software', 'text': 'installed ' ~ name ~ ' ' ~ __soft_cur[name]}] -%}
+      {%- endfor -%}
+      {%- for name in __soft_prev.keys() | difference(__soft_cur.keys()) | sort -%}
+      {%- set ns.out = ns.out + [{'level': 'info', 'area': 'software', 'text': 'removed ' ~ name ~ ' ' ~ __soft_prev[name]}] -%}
+      {%- endfor -%}
+      {%- for name, version in __soft_cur.items() | sort if name in __soft_prev and __soft_prev[name] != version -%}
+      {%- set ns.out = ns.out + [{'level': 'info', 'area': 'software', 'text': name ~ ' ' ~ __soft_prev[name] ~ ' -> ' ~ version}] -%}
+      {%- endfor -%}
+      {%- for v in __cur.volumes if v.mount in __vol_prev and v.used_pct - __vol_prev[v.mount] | float >= health_disk_growth_warn_pct | float -%}
+      {%- set ns.out = ns.out + [{'level': 'warn', 'area': 'disk',
+                                  'text': v.mount ~ ' went from ' ~ __vol_prev[v.mount] ~ '% to ' ~ v.used_pct ~ '% used'}] -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ (ns.out | selectattr('level', 'equalto', 'critical') | list)
+         + (ns.out | selectattr('level', 'equalto', 'warn') | list)
+         + (ns.out | selectattr('level', 'equalto', 'info') | list) }}
+
+- name: Record findings
+  vars:
+    __events: "{{ health_snapshot.events }}"
+    __crashes: >-
+      {{ __events | selectattr('kind', 'equalto', 'crash') | map(attribute='source') | community.general.counter
+         | dict2items | selectattr('value', 'gt', health_crash_warn_count | int) | list }}
+    __generic:
+      - level: critical
+        message: "{{ health_snapshot.volumes | selectattr('used_pct', 'ge', health_disk_used_critical_pct | float) | map(attribute='mount') | join(', ') }} over {{ health_disk_used_critical_pct }}% full"
+        found: "{{ health_snapshot.volumes | selectattr('used_pct', 'ge', health_disk_used_critical_pct | float) | list | length > 0 }}"
+      - level: warn
+        message: >-
+          {{ health_snapshot.volumes | selectattr('used_pct', 'ge', health_disk_used_warn_pct | float)
+             | selectattr('used_pct', 'lt', health_disk_used_critical_pct | float)
+             | map(attribute='mount') | join(', ') }} over {{ health_disk_used_warn_pct }}% full
+        found: >-
+          {{ health_snapshot.volumes | selectattr('used_pct', 'ge', health_disk_used_warn_pct | float)
+             | selectattr('used_pct', 'lt', health_disk_used_critical_pct | float) | list | length > 0 }}
+      - level: critical
+        message: "disk health: {{ health_snapshot.disks | rejectattr('ok') | map(attribute='device') | zip(health_snapshot.disks | rejectattr('ok') | map(attribute='health')) | map('join', ' ') | join(', ') }}"
+        found: "{{ health_snapshot.disks | rejectattr('ok') | list | length > 0 }}"
+      - level: warn
+        message: "only {{ health_snapshot.memory.free_pct }}% memory free"
+        found: "{{ health_snapshot.memory.free_pct | float < health_memory_free_warn_pct | float }}"
+      - level: warn
+        message: "swap at {{ health_snapshot.memory.swap_used_mb }} MB"
+        found: "{{ health_snapshot.memory.swap_used_mb | float >= health_swap_warn_mb | float }}"
+      - level: warn
+        message: reboot pending to finish updates
+        found: "{{ health_snapshot.updates.reboot_required | bool }}"
+      - level: warn
+        message: "up {{ health_snapshot.uptime_days }} days"
+        found: "{{ health_snapshot.uptime_days | int >= health_uptime_warn_days | int }}"
+      - level: warn
+        message: "failed services: {{ health_snapshot.failed_services | join(', ') }}"
+        found: "{{ health_snapshot.failed_services | length > 0 }}"
+      - level: critical
+        message: "{{ __events | selectattr('kind', 'equalto', 'panic') | list | length }} kernel panics or bugchecks this week"
+        found: "{{ __events | selectattr('kind', 'equalto', 'panic') | list | length > 0 }}"
+      - level: warn
+        message: "{{ __events | selectattr('kind', 'equalto', 'unexpected_shutdown') | list | length }} unexpected shutdowns this week"
+        found: "{{ __events | selectattr('kind', 'equalto', 'unexpected_shutdown') | list | length > 0 }}"
+      - level: warn
+        message: "{{ __events | selectattr('kind', 'equalto', 'oom') | list | length }} out-of-memory kills this week"
+        found: "{{ __events | selectattr('kind', 'equalto', 'oom') | list | length > 0 }}"
+      - level: warn
+        message: "{{ __events | selectattr('kind', 'equalto', 'hardware') | list | length }} hardware errors this week"
+        found: "{{ __events | selectattr('kind', 'equalto', 'hardware') | list | length > 0 }}"
+  ansible.builtin.set_fact:
+    health_findings: >-
+      {%- set ns = namespace(critical=[], warn=[]) -%}
+      {%- for s in health_snapshot.security | rejectattr('ok') | rejectattr('level', 'equalto', 'info') -%}
+      {%- set f = s.name ~ ': ' ~ s.value -%}
+      {%- if s.level == 'critical' -%}{%- set ns.critical = ns.critical + [f] -%}{%- else -%}{%- set ns.warn = ns.warn + [f] -%}{%- endif -%}
+      {%- endfor -%}
+      {%- for f in __generic + health_os_findings | default([]) if f.found | bool -%}
+      {%- if f.level == 'critical' -%}{%- set ns.critical = ns.critical + [f.message | trim] -%}{%- else -%}{%- set ns.warn = ns.warn + [f.message | trim] -%}{%- endif -%}
+      {%- endfor -%}
+      {%- for c in __crashes -%}
+      {%- set ns.warn = ns.warn + [c.key ~ ': ' ~ c.value ~ ' crashes or hangs this week'] -%}
+      {%- endfor -%}
+      {%- set ns.critical = ns.critical + (health_changes | selectattr('level', 'equalto', 'critical') | map(attribute='text') | list) -%}
+      {%- set ns.warn = ns.warn + (health_changes | selectattr('level', 'equalto', 'warn') | map(attribute='text') | list)
+                        + health_history_errors | default([]) -%}
+      {{ {'critical': ns.critical, 'warn': ns.warn} }}
+
+- name: Summarize the host
+  vars:
+    __root: "{{ health_snapshot.volumes | sort(attribute='used_pct', reverse=true) | first | default({}) }}"
+  ansible.builtin.set_fact:
+    health_report:
+      status: "{{ 'critical' if health_findings.critical else ('warn' if health_findings.warn else 'ok') }}"
+      findings: "{{ health_findings.critical + health_findings.warn }}"
+      summary: >-
+        {{ health_snapshot.os }} on {{ health_snapshot.hardware }}, up {{ health_snapshot.uptime_days }}d,
+        {{ ('fullest disk ' ~ __root.mount ~ ' ' ~ __root.used_pct ~ '%, ') if __root else '' }}memory
+        {{ health_snapshot.memory.free_pct }}% free, {{ health_snapshot.updates.pending | length }} updates pending{{
+        ', reboot pending' if health_snapshot.updates.reboot_required else '' }}
+      changes: "{{ health_changes | selectattr('level', 'equalto', 'info') | map(attribute='text') | list }}"
+      previous: "{{ (health_snapshot_previous | default({})).collected_at | default('') }}"
+
+- name: Add the findings to the snapshot
+  ansible.builtin.set_fact:
+    health_snapshot: "{{ health_snapshot | combine({'health': health_report, 'changes': health_changes}) }}"
+  no_log: true
+
+- name: Store the snapshot
+  ansible.builtin.include_tasks: history.yaml
+  vars:
+    health_history_action: store
+  when: health_report_store | default(true) | bool

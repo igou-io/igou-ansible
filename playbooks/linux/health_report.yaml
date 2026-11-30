@@ -1,0 +1,421 @@
+---
+# Weekly health report and security audit for the Linux hosts (AAP template
+# linux_health_report, schedule linux_health_report_weekly). Read-only.
+#
+# Collects resources, storage and SMART, processes, listeners, accounts,
+# startup items (enabled systemd units, cron, SSH keys), packages, pending
+# updates, security settings and the past week's journal, then hands the
+# snapshot to the shared health_report tasks: they compare it with last
+# week's snapshot in s3://host-reports, record findings, publish the page to
+# the maintenance reports site and post to Slack. Unreachable hosts are
+# reported, not failed.
+#
+# Requires the onepassword-connect-token credential (S3 keys, Slack token)
+# and the SSH machine credential.
+#
+# Variables (inventory or extra_vars):
+#   ansible_limit        host or group, default metal:boards:vps
+#   health_report_slack  post the summary to Slack, default true
+#   health_report_store  store snapshots and publish the page, default true
+#                        (false for a local dry run)
+#   slack_channel        default #igoucloud-aap-logs
+#   thresholds           playbooks/health_report/vars/main.yml
+- name: Collect Linux health and security state
+  hosts: "{{ ansible_limit | default('metal:boards:vps') }}"
+  gather_facts: false
+  become: true
+  vars_files:
+    - ../health_report/vars/main.yml
+  vars:
+    # Container and Kubernetes volume mounts are not the host's disks.
+    health_linux_mount_exclude: '^/(var/lib/(kubelet|rancher|containers|docker)|run)/'
+  tasks:
+    - name: Skip unreachable hosts
+      ansible.builtin.import_tasks: ../health_report/tasks/reachable.yaml
+
+    - name: Gather facts
+      ansible.builtin.setup:
+        gather_subset:
+          - min
+          - hardware
+
+    - name: Read the board model and load average
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /proc/device-tree/model
+        - /proc/loadavg
+      register: linux_health_proc
+      failed_when: false
+
+    # no_log keeps the unredacted arguments out of the AAP job events.
+    - name: List every process with its arguments
+      ansible.builtin.command:
+        argv:
+          - ps
+          - -eww
+          - -o
+          - pid=,ppid=,user:32=,pcpu=,rss=,args=
+      register: linux_health_ps
+      changed_when: false
+      no_log: true
+
+    - name: List listening sockets
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -Htulpn
+      register: linux_health_ss
+      changed_when: false
+
+    - name: Read accounts and groups
+      ansible.builtin.getent:
+        database: "{{ item }}"
+      loop:
+        - passwd
+        - group
+
+    - name: List enabled systemd services and timers
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - list-unit-files
+          - --type=service,timer
+          - --state=enabled
+          - --no-legend
+          - --plain
+      register: linux_health_units
+      changed_when: false
+
+    - name: List failed systemd units
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - list-units
+          - --failed
+          - --plain
+          - --no-legend
+      register: linux_health_failed
+      changed_when: false
+
+    - name: Find cron jobs
+      ansible.builtin.find:
+        paths:
+          - /etc/cron.d
+          - /var/spool/cron
+        recurse: true
+      register: linux_health_cron
+
+    - name: Find SSH authorized_keys files
+      ansible.builtin.find:
+        paths: >-
+          {{ ['/root/.ssh'] + (ansible_facts['getent_passwd'] | dict2items | map(attribute='value.4')
+             | select('match', '^/home/') | map('regex_replace', '$', '/.ssh') | unique | list) }}
+        patterns:
+          - authorized_keys
+          - authorized_keys2
+      register: linux_health_keyfiles
+
+    - name: Fingerprint the authorized SSH keys
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -lf
+          - "{{ item.path }}"
+      loop: "{{ linux_health_keyfiles.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: linux_health_keys
+      changed_when: false
+      failed_when: false
+
+    - name: Read installed packages
+      ansible.builtin.package_facts:
+
+    - name: List pending apt updates
+      ansible.builtin.command:
+        argv:
+          - apt
+          - list
+          - --upgradable
+      register: linux_health_apt
+      changed_when: false
+      when: ansible_facts['os_family'] == 'Debian'
+
+    # rc 100 means updates are available.
+    - name: List pending dnf updates
+      ansible.builtin.command:
+        argv:
+          - dnf
+          - -q
+          - check-update
+      register: linux_health_dnf
+      changed_when: false
+      failed_when: linux_health_dnf.rc not in [0, 100]
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Check whether Debian wants a reboot
+      ansible.builtin.stat:
+        path: /run/reboot-required
+      register: linux_health_reboot_flag
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Check whether a Red Hat host wants a reboot
+      ansible.builtin.command:
+        argv:
+          - needs-restarting
+          - --reboothint
+      register: linux_health_reboot_hint
+      changed_when: false
+      failed_when: false
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Read the effective sshd settings
+      ansible.builtin.command:
+        argv:
+          - sshd
+          - -T
+      register: linux_health_sshd
+      changed_when: false
+      failed_when: false
+
+    - name: Check the firewall and mandatory access control
+      ansible.builtin.command:
+        argv: "{{ item.argv }}"
+      loop:
+        - name: firewall
+          argv:
+            - systemctl
+            - is-active
+            - firewalld
+            - nftables
+            - ufw
+        - name: selinux
+          argv:
+            - getenforce
+        - name: apparmor
+          argv:
+            - aa-enabled
+      loop_control:
+        label: "{{ item.name }}"
+      register: linux_health_mac
+      changed_when: false
+      failed_when: false
+
+    - name: Find disks smartctl can read
+      ansible.builtin.command:
+        argv:
+          - smartctl
+          - --scan
+      register: linux_health_smart_scan
+      changed_when: false
+      failed_when: false
+
+    - name: Read SMART health
+      ansible.builtin.command:
+        argv:
+          - smartctl
+          - -H
+          - -i
+          - "{{ item.split()[0] }}"
+      loop: "{{ linux_health_smart_scan.stdout_lines | default([]) | select('match', '^/dev/') | list }}"
+      register: linux_health_smart
+      changed_when: false
+      failed_when: false
+
+    # _TRANSPORT=kernel, not -k: -k implies the current boot only.
+    - name: Read the past week's kernel journal
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - _TRANSPORT=kernel
+          - --since=-7d
+          - --priority=err
+          - --output=short-iso
+          - --no-pager
+          - --lines=300
+      register: linux_health_journal
+      changed_when: false
+      failed_when: false
+
+    - name: Read the past week's out-of-memory kills
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - _TRANSPORT=kernel
+          - --since=-7d
+          - --output=short-iso
+          - --no-pager
+          - '--grep=Out of memory: Killed process|oom-kill:'
+      register: linux_health_oom
+      changed_when: false
+      failed_when: false
+
+    - name: Build the snapshot
+      vars:
+        __proc: "{{ linux_health_proc.results | selectattr('content', 'defined') | items2dict(key_name='item', value_name='content') }}"
+        __model: "{{ (__proc['/proc/device-tree/model'] | b64decode | regex_replace('\\x00', '')) if '/proc/device-tree/model' in __proc else '' }}"
+        __mem: "{{ ansible_facts['memory_mb'] }}"
+        __passwd: "{{ ansible_facts['getent_passwd'] }}"
+        __groups: "{{ ansible_facts['getent_group'] }}"
+        __users: >-
+          {{ __passwd | dict2items | selectattr('value.1', 'regex', '^[1-9][0-9]{3,4}$')
+             | rejectattr('value.1', 'equalto', '65534')
+             | rejectattr('value.5', 'search', '(nologin|false)$')
+             | map(attribute='key') | sort }}
+        __admins: >-
+          {{ (['root'] + (['sudo', 'wheel', 'admin'] | select('in', __groups)
+              | map('extract', __groups) | map(attribute='2') | map('split', ',') | flatten | select | list)) | unique | sort }}
+        __fs:
+          - ext4
+          - xfs
+          - btrfs
+          - f2fs
+          - vfat
+          - zfs
+        __pending: >-
+          {{ (linux_health_apt.stdout_lines | default([]) | select('search', '/') | map('split', '/') | map('first') | list)
+             if ansible_facts['os_family'] == 'Debian'
+             else (linux_health_dnf.stdout_lines | default([]) | select('match', '^\S+\.\S+\s+\S+\s+\S+') | map('split') | map('first') | list) }}
+        __reboot: >-
+          {{ linux_health_reboot_flag.stat.exists if linux_health_reboot_flag.stat is defined
+             else (linux_health_reboot_hint.rc | default(0)) == 1 }}
+        __sshd: >-
+          {{ linux_health_sshd.stdout_lines | default([]) | map('split', ' ', 1) | selectattr('1', 'defined') | community.general.dict }}
+        __mac: >-
+          {{ linux_health_mac.results | map(attribute='item.name')
+             | zip(linux_health_mac.results | map(attribute='stdout', default='')) | community.general.dict }}
+      ansible.builtin.set_fact:
+        health_snapshot:
+          collected_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+          os: "{{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}"
+          kernel: "Linux {{ ansible_facts['kernel'] }} {{ ansible_facts['architecture'] }}"
+          hardware: >-
+            {{ __model or ((ansible_facts['system_vendor'] | default('')) ~ ' ' ~ (ansible_facts['product_name'] | default(''))) | trim }}
+            ({{ ansible_facts['processor_vcpus'] | default(ansible_facts['processor_count']) }} CPUs)
+          uptime_days: "{{ ((ansible_facts['uptime_seconds'] | int) / 86400) | int }}"
+          booted_at: "{{ '%Y-%m-%d %H:%M' | strftime(now().timestamp() - ansible_facts['uptime_seconds'] | int) }}"
+          load: "{{ (__proc['/proc/loadavg'] | b64decode).split()[:3] | join(' / ') if '/proc/loadavg' in __proc else 'n/a' }}"
+          memory:
+            total_mb: "{{ __mem.real.total }}"
+            free_pct: "{{ (100 * __mem.nocache.free / __mem.real.total) | round(1) }}"
+            swap_used_mb: "{{ __mem.swap.used | default(0) }}"
+          volumes: >-
+            {%- set ns = namespace(out=[], seen=[]) -%}
+            {%- for m in ansible_facts['mounts'] | selectattr('fstype', 'in', __fs) | rejectattr('mount', 'match', health_linux_mount_exclude)
+                  | sort(attribute='mount') if m.device not in ns.seen and m.size_total > 0 -%}
+            {%- set ns.seen = ns.seen + [m.device] -%}
+            {%- set ns.out = ns.out + [{'mount': m.mount, 'fstype': m.fstype,
+                  'size_gb': (m.size_total / 1073741824) | round(1), 'free_gb': (m.size_available / 1073741824) | round(1),
+                  'used_pct': (100 * (m.size_total - m.size_available) / m.size_total) | round(1)}] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          disks: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for r in linux_health_smart.results | default([]) if r.stdout is defined -%}
+            {%- set health = r.stdout | regex_search('(?:overall-health self-assessment test result|SMART Health Status):\s*(.+)', '\\1')
+                             | default(['unknown'], true) | first | trim -%}
+            {%- set ns.out = ns.out + [{'device': r.item.split()[0],
+                  'model': r.stdout | regex_search('(?:Device Model|Model Number|Product):\s*(.+)', '\\1') | default([''], true) | first | trim,
+                  'health': health, 'ok': health in ['PASSED', 'OK'], 'detail': ''}] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          cpu_label: CPU %
+          processes: >-
+            {%- set ns = namespace(rows=[], cmd='') -%}
+            {%- for line in linux_health_ps.stdout_lines -%}
+            {%- set m = line | regex_findall('^\s*(\d+)\s+(\d+)\s+(\S+)\s+([\d.]+)\s+(\d+)\s(.*)$') | first | default([]) -%}
+            {%- if m and 'AnsiballZ_' not in m[5] and 'BECOME-SUCCESS-' not in m[5] -%}
+            {%- set ns.cmd = m[5] | trim -%}
+            {%- for r in health_redactions -%}{%- set ns.cmd = ns.cmd | regex_replace(r.pattern, r.replace) -%}{%- endfor -%}
+            {%- set ns.rows = ns.rows + [{'pid': m[0] | int, 'ppid': m[1] | int, 'user': m[2], 'cpu': m[3] | float,
+                  'mem_mb': (m[4] | int / 1024) | round(1), 'command': ns.cmd[:health_command_max | int]}] -%}
+            {%- endif -%}
+            {%- endfor -%}
+            {{ ns.rows | sort(attribute='cpu', reverse=true) }}
+          listeners: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for line in linux_health_ss.stdout_lines -%}
+            {%- set f = line.split() -%}
+            {%- if f | length >= 5 -%}
+            {%- set addr, port = f[4].rsplit(':', 1) -%}
+            {%- set p = line | regex_findall('users:\(\("([^"]+)",pid=(\d+)') | first | default(['', '']) -%}
+            {%- set ns.out = ns.out + [{'proto': f[0], 'address': addr, 'port': port | int, 'process': p[0], 'pid': p[1],
+                  'loopback': addr is match('^(127\.|\[::1\]|::1|\[::ffff:127\.)')}] -%}
+            {%- endif -%}
+            {%- endfor -%}
+            {{ ns.out | unique }}
+          accounts:
+            users: "{{ __users }}"
+            admins: "{{ __admins }}"
+          persistence: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for line in linux_health_units.stdout_lines -%}
+            {%- set ns.out = ns.out + [{'kind': 'systemd ' ~ (line.split()[0] | splitext | last | replace('.', '')), 'name': line.split()[0], 'command': ''}] -%}
+            {%- endfor -%}
+            {%- for f in linux_health_cron.files -%}
+            {%- set ns.out = ns.out + [{'kind': 'cron', 'name': f.path, 'command': 'mtime ' ~ ('%Y-%m-%d' | strftime(f.mtime))}] -%}
+            {%- endfor -%}
+            {%- for r in linux_health_keys.results if r.rc | default(1) == 0 -%}
+            {%- for k in r.stdout_lines -%}
+            {%- set ns.out = ns.out + [{'kind': 'ssh key', 'name': r.item.path ~ ' ' ~ (k.split(' ', 2)[2] | default('')), 'command': k.split()[1]}] -%}
+            {%- endfor -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          software: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for name, versions in ansible_facts['packages'] | dictsort -%}
+            {%- set v = versions | last -%}
+            {%- set ns.out = ns.out + [{'name': name, 'version': v.version ~ ('-' ~ v.release if v.release | default('') else '')}] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          updates:
+            pending: "{{ __pending }}"
+            reboot_required: "{{ __reboot | bool }}"
+          security:
+            - name: SSH password login
+              value: "{{ __sshd.passwordauthentication | default('unknown') }}"
+              ok: "{{ __sshd.passwordauthentication | default('no') == 'no' }}"
+              level: warn
+            - name: SSH root login
+              value: "{{ __sshd.permitrootlogin | default('unknown') }}"
+              ok: "{{ __sshd.permitrootlogin | default('no') in ['no', 'prohibit-password', 'without-password'] }}"
+              level: warn
+            - name: Firewall service
+              value: >-
+                {{ ['firewalld', 'nftables', 'ufw'] | zip(__mac['firewall'].split('\n')) | selectattr('1', 'equalto', 'active')
+                   | map('first') | join(', ') or 'none active' }}
+              ok: "{{ 'active' in __mac['firewall'].split('\n') }}"
+              level: info
+            - name: SELinux / AppArmor
+              value: "{{ (__mac['selinux'] | default('') ~ ' ' ~ __mac['apparmor'] | default('')) | trim or 'not available' }}"
+              ok: "{{ __mac['selinux'] | default('') == 'Enforcing' or __mac['apparmor'] | default('') == 'Yes' }}"
+              level: info
+          events: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for line in linux_health_oom.stdout_lines | default([]) if line is match('^\d{4}-') -%}
+            {%- set f = line.split(' ', 3) -%}
+            {%- set ns.out = ns.out + [{'time': f[0][:16] | replace('T', ' '), 'kind': 'oom', 'source': f[2] | replace(':', ''), 'message': f[3] | default('')}] -%}
+            {%- endfor -%}
+            {%- for line in linux_health_journal.stdout_lines | default([])
+                  if line is match('^\d{4}-') and line is not search('Out of memory|oom-kill') -%}
+            {%- set f = line.split(' ', 3) -%}
+            {%- set msg = f[3] | default('') -%}
+            {%- set kind = 'panic' if msg is search('Kernel panic|BUG:|Oops') else
+                           ('hardware' if msg is search('(?i)hardware error|mce:|I/O error|EXT4-fs error|nvme.*(timeout|reset)|ata\d+.*(failed|error)|edac')
+                            else 'kernel_error') -%}
+            {%- set ns.out = ns.out + [{'time': f[0][:16] | replace('T', ' '), 'kind': kind, 'source': 'kernel', 'message': msg}] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          failed_services: "{{ linux_health_failed.stdout_lines | map('split') | map('first') | list }}"
+      no_log: true
+
+    - name: Compare, record findings and store the snapshot
+      ansible.builtin.import_tasks: ../health_report/tasks/analyze.yaml
+
+- name: Report Linux health
+  ansible.builtin.import_playbook: ../health_report/report.yaml
+  vars:
+    health_report_name: linux_health_report
+    health_report_title: Linux health report
+    health_report_limit: metal:boards:vps
