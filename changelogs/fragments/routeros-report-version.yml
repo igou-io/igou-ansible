@@ -1,0 +1,6 @@
+---
+bugfixes:
+  - >-
+    routeros/backup_s3 - the report's RouterOS column showed the whole export
+    header line; the version regex used doubled backslashes inside a folded
+    scalar, where they reach Jinja unescaped and never match.
