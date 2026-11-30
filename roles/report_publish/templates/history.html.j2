@@ -1,0 +1,28 @@
+<!doctype html>
+{{ ansible_managed | comment('xml') }}
+{% set title = __report_publish_report.title %}
+<html lang="en">
+<head>
+{% include '_head.html.j2' %}
+<title>{{ title | e }} · reports</title>
+</head>
+<body>
+<main>
+<nav><a href="/">All reports</a></nav>
+<h1>{{ title | e }}</h1>
+<div class="meta">{{ __report_publish_runs | length }} run{{ '' if __report_publish_runs | length == 1 else 's' }} · <a href="latest.html">latest</a></div>
+<h2>Runs</h2>
+<div class="scroll"><table>
+<tr><th>When (UTC)</th><th>Status</th><th>Summary</th><th>Job</th></tr>
+{% for run in __report_publish_runs %}
+<tr>
+<td class="nowrap"><a href="{{ run.file | e }}">{{ run.generated_at | replace('T', ' ') | replace('Z', '') | e }}</a></td>
+<td><span class="status {{ run.status }}">{{ run.status }}</span></td>
+<td>{{ run.summary | e }}</td>
+<td class="nowrap">{% if run.job_url %}<a href="{{ run.job_url | e }}">{{ run.job_id | e }}</a>{% endif %}</td>
+</tr>
+{% endfor %}
+</table></div>
+</main>
+</body>
+</html>

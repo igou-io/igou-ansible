@@ -26,6 +26,16 @@
   become: true
   vars:
     truenas_config_backup_retention: 30
+    # Newest first; read after the find below, before the prune.
+    truenas_config_by_age: "{{ truenas_config_stored.files | sort(attribute='mtime', reverse=true) }}"
+    # range/extract instead of a jinja slice: ansible-lint's renderer
+    # can't prove a templated slice index is an integer.
+    truenas_config_kept: >-
+      {{ range([truenas_config_backup_retention | int, truenas_config_by_age | length] | min)
+         | map('extract', truenas_config_by_age) | list }}
+    truenas_config_pruned: >-
+      {{ range(truenas_config_backup_retention | int, truenas_config_by_age | length)
+         | map('extract', truenas_config_by_age) | list }}
   tasks:
     # A pipe lookup in play vars re-templates on every use, so each task saw a
     # new timestamp and the download wrote a file the later tasks never found.
@@ -79,6 +89,7 @@
     - name: Assert the bundle is non-empty
       ansible.builtin.stat:
         path: "{{ truenas_config_backup_dir }}/{{ truenas_config_backup_file }}"
+        checksum_algorithm: sha256
       register: truenas_config_stat
       failed_when: not truenas_config_stat.stat.exists or truenas_config_stat.stat.size == 0
 
@@ -89,20 +100,10 @@
       register: truenas_config_stored
 
     - name: Prune beyond retention
-      vars:
-        truenas_config_sorted: >-
-          {{ truenas_config_stored.files
-             | sort(attribute='mtime', reverse=true)
-             | map(attribute='path') | list }}
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
-      # range/extract instead of a jinja slice: ansible-lint's renderer
-      # can't prove a templated slice index is an integer.
-      loop: >-
-        {{ range(truenas_config_backup_retention | int,
-                 truenas_config_sorted | length)
-           | map('extract', truenas_config_sorted) | list }}
+      loop: "{{ truenas_config_pruned | map(attribute='path') | list }}"
 
     - name: Report retained bundles
       ansible.builtin.debug:
@@ -110,14 +111,46 @@
           {{ truenas_config_stored.files | length }} bundle(s) present before
           prune; retention is {{ truenas_config_backup_retention }}.
 
-    # notify_summary/notify_changed are the run-summary contract read by the
-    # AAP slack-run-summary notification template (igou-inventory).
-    - name: Publish the run summary
-      ansible.builtin.set_stats:
-        data:
-          notify_changed: true
-          notify_summary: >-
-            TrueNAS config backup: saved {{ truenas_config_backup_file }}
-            ({{ truenas_config_stat.stat.size | human_readable }});
-            {{ [truenas_config_stored.files | length, truenas_config_backup_retention | int] | min }} retained,
-            {{ [truenas_config_stored.files | length - truenas_config_backup_retention | int, 0] | max }} pruned
+    - name: Publish the run summary and report
+      ansible.builtin.include_role:
+        name: report_publish
+      vars:
+        report_publish_name: truenas_backup_config
+        report_publish_title: TrueNAS config backup
+        report_publish_changed: true
+        report_publish_summary: >-
+          TrueNAS config backup: saved {{ truenas_config_backup_file }}
+          ({{ truenas_config_stat.stat.size | human_readable }});
+          {{ truenas_config_kept | length }} retained, {{ truenas_config_pruned | length }} pruned
+        report_publish_sections:
+          - title: This run's bundle
+            note: Includes the secret seed, so it restores encrypted secrets onto new hardware. Root-only, mode 0600.
+            columns:
+              - File
+              - Size
+              - SHA-256
+            rows:
+              - - "{{ truenas_config_backup_dir }}/{{ truenas_config_backup_file }}"
+                - "{{ truenas_config_stat.stat.size | human_readable }}"
+                - "{{ truenas_config_stat.stat.checksum }}"
+          - title: Retained bundles
+            note: The newest {{ truenas_config_backup_retention }} are kept.
+            columns:
+              - File
+              - Size
+              - Modified (UTC)
+            rows: >-
+              {%- set ns = namespace(rows=[]) -%}
+              {%- for f in truenas_config_kept -%}
+              {%- set ns.rows = ns.rows + [[f.path | basename, f.size | human_readable, '%Y-%m-%d %H:%M:%S' | strftime(f.mtime | int, utc=true)]] -%}
+              {%- endfor -%}
+              {{ ns.rows }}
+          - title: Pruned this run
+            columns:
+              - File
+            rows: >-
+              {%- set ns = namespace(rows=[]) -%}
+              {%- for f in truenas_config_pruned -%}
+              {%- set ns.rows = ns.rows + [[f.path | basename]] -%}
+              {%- endfor -%}
+              {{ ns.rows }}
