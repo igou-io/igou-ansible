@@ -1,0 +1,3 @@
+---
+minor_changes:
+  - Routine playbooks (``upgrade-k3s``, ``system-update``, ``routeros/backup_s3``, ``truenas/backup_config``, ``openshift/etcd_defrag``) publish a ``notify_summary`` and ``notify_changed`` run summary through ``set_stats``. The AAP ``slack-run-summary`` notification template posts it to Slack, so a run reports what changed, for example the k3s version it upgraded to.

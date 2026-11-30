@@ -62,3 +62,17 @@
         msg: >-
           defrag complete: dbSize {{ etcd_defrag_db_size }}B ->
           {{ (etcd_defrag_post.stdout | from_json | first).Status.dbSize }}B
+
+# A skipped post-defrag read still registers (as skipped), so each member
+# reports its own outcome rather than the previous member's.
+- name: Record the outcome for {{ etcd_defrag_pod }}
+  ansible.builtin.set_fact:
+    etcd_defrag_results: >-
+      {{ etcd_defrag_results | default([]) + [
+           etcd_defrag_pod ~ ': ' ~ etcd_defrag_fragmented_percent ~ '% fragmented, '
+           ~ ('defragmented ' ~ (etcd_defrag_db_size | int | human_readable) ~ ' → '
+              ~ ((etcd_defrag_post.stdout | from_json | first).Status.dbSize | int | human_readable)
+              if etcd_defrag_post is not skipped
+              else (etcd_defrag_db_size | int | human_readable) ~ ', under threshold, skipped')
+         ] }}
+    etcd_defrag_changed: "{{ etcd_defrag_changed | default(false) or etcd_defrag_post is not skipped }}"
