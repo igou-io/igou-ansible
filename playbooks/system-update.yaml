@@ -43,7 +43,7 @@
       ansible.builtin.set_fact:
         system_update_line: >-
           {% macro ver(entries) %}{{ (entries | last).version }}{{ '-' ~ (entries | last).release if (entries | last).release | default('') }}{% endmacro -%}
-          {{ inventory_hostname }}: {{ system_update_changed | length }} pkgs ({% for p in system_update_changed[:4] %}{{ p }}
+          {{ inventory_hostname }}: {{ system_update_changed | length }} {{ 'pkg' if system_update_changed | length == 1 else 'pkgs' }} ({% for p in system_update_changed[:4] %}{{ p }}
           {{ (ver(system_update_packages_before[p]) ~ '→') if p in system_update_packages_before else 'new ' }}{{ ver(ansible_facts['packages'][p]) }}{{ ', ' if not loop.last }}{% endfor %}{{ ', +' ~ (system_update_changed | length - 4) ~ ' more' if system_update_changed | length > 4 }})
         system_update_changed_count: "{{ system_update_changed | length }}"
       vars:
@@ -65,7 +65,7 @@
           notify_summary: >-
             System update: {{ (system_update_hosts_updated | length ~ '/' ~ (ansible_play_hosts_all | length) ~ ' hosts updated packages; '
             ~ (system_update_hosts_updated | map('extract', hostvars, 'system_update_line') | join('; ')))
-            if system_update_hosts_updated else (ansible_play_hosts_all | length) ~ ' hosts checked, no package updates' }}{%
+            if system_update_hosts_updated else (ansible_play_hosts_all | length) ~ (' host' if ansible_play_hosts_all | length == 1 else ' hosts') ~ ' checked, no package updates' }}{%
             if system_update_hosts_failed %}; FAILED/UNREACHABLE: {{ system_update_hosts_failed | join(', ') }}{% endif %}
       vars:
         system_update_hosts_updated: >-
