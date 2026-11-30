@@ -33,6 +33,11 @@
 #                                (default false)
 #   windows_updates_reboot_timeout - seconds to wait for each reboot
 #                                (default 1200)
+#   report_publish_enabled     - false skips the web report (local dry runs)
+#
+# The last play publishes the Slack run summary and the detailed report
+# (roles/report_publish, https://reports.infra.igou.systems). AAP template:
+# windows_update, weekly schedule: windows_update_weekly.
 #
 # Idempotency note: a second converge is only reliably no-op for a BOUNDED
 # pass — pin windows_updates_accept_list (or use windows_updates_state:
@@ -60,6 +65,11 @@
     windows_updates_reboot_timeout: 1200
 
   tasks:
+    - name: Read the Windows build before updating
+      ansible.windows.win_reg_stat:
+        path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion
+      register: windows_updates_version_before
+
     - name: Search for and install updates
       ansible.windows.win_updates:
         category_names: "{{ windows_updates_categories }}"
@@ -89,3 +99,84 @@
           A reboot is required to finish installing updates. Re-run with
           -e windows_updates_reboot=true, or reboot the host manually.
       when: windows_updates_result.reboot_required | default(false)
+
+    - name: Read the Windows build after updating
+      ansible.windows.win_reg_stat:
+        path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion
+      register: windows_updates_version_after
+
+    # Only hosts that got this far carry windows_updates_build_after, which
+    # is how the report play tells completed hosts from failed ones.
+    - name: Record this host's update results
+      ansible.builtin.set_fact:
+        windows_updates_build_before: "{{ windows_updates_version_before.properties.CurrentBuild.value }}.{{ windows_updates_version_before.properties.UBR.value }}"
+        windows_updates_build_after: "{{ windows_updates_version_after.properties.CurrentBuild.value }}.{{ windows_updates_version_after.properties.UBR.value }}"
+        windows_updates_display_version: "{{ windows_updates_version_after.properties.DisplayVersion.value | default('') }}"
+        windows_updates_list: "{{ windows_updates_result.updates | default({}) | dict2items | map(attribute='value') | list }}"
+
+- name: Report the Windows update run
+  hosts: localhost
+  gather_facts: false
+  vars:
+    windows_updates_targets: "{{ query('inventory_hostnames', ansible_limit | default('windows')) }}"
+    windows_updates_hosts: >-
+      {{ windows_updates_targets | select('in', hostvars) | map('extract', hostvars)
+         | selectattr('windows_updates_build_after', 'defined') | map(attribute='inventory_hostname') | sort }}
+    windows_updates_hosts_failed: "{{ windows_updates_targets | difference(windows_updates_hosts) | sort }}"
+    windows_updates_installed: >-
+      {%- set ns = namespace(rows=[]) -%}
+      {%- for h in windows_updates_hosts -%}
+      {%- for u in hostvars[h].windows_updates_list | selectattr('installed') -%}
+      {%- set ns.rows = ns.rows + [[h, u.kb | map('regex_replace', '^', 'KB') | join(', '), u.title]] -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ ns.rows }}
+  tasks:
+    - name: Publish the run summary and report
+      ansible.builtin.include_role:
+        name: report_publish
+      vars:
+        report_publish_name: "{{ awx_job_template_name | default('windows_update') }}"
+        report_publish_title: "Windows update ({{ awx_job_template_name | default('windows_update') }})"
+        report_publish_changed: >-
+          {{ windows_updates_installed | length > 0
+             or windows_updates_hosts | map('extract', hostvars, 'windows_updates_result') | selectattr('rebooted', 'defined')
+                | selectattr('rebooted') | list | length > 0 }}
+        report_publish_failed: "{{ windows_updates_hosts_failed }}"
+        report_publish_summary: >-
+          Windows update: {% for h in windows_updates_hosts %}{% set v = hostvars[h] %}{{ h.split('.') | first }}
+          {{ v.windows_updates_list | selectattr('installed') | list | length }} installed,
+          build {{ v.windows_updates_build_before }}{{ (' -> ' ~ v.windows_updates_build_after) if v.windows_updates_build_after != v.windows_updates_build_before else '' }}{{
+          ', rebooted' if v.windows_updates_result.rebooted | default(false) else '' }}{{
+          ', REBOOT PENDING' if v.windows_updates_result.reboot_required | default(false) and not v.windows_updates_result.rebooted | default(false) else '' }}{{
+          '; ' if not loop.last else '' }}{% endfor %}{%
+          if windows_updates_hosts_failed %}{{ '; ' if windows_updates_hosts else '' }}FAILED/UNREACHABLE: {{ windows_updates_hosts_failed | join(', ') }}{% endif %}
+        report_publish_sections:
+          - title: Hosts
+            columns:
+              - Host
+              - Version
+              - Build before
+              - Build after
+              - Found
+              - Installed
+              - Failed
+              - Rebooted
+              - Reboot pending
+            rows: >-
+              {%- set ns = namespace(rows=[]) -%}
+              {%- for h in windows_updates_hosts -%}
+              {%- set v = hostvars[h] -%}
+              {%- set r = v.windows_updates_result -%}
+              {%- set ns.rows = ns.rows + [[h, v.windows_updates_display_version, v.windows_updates_build_before, v.windows_updates_build_after,
+                    r.found_update_count | default(0), r.installed_update_count | default(0), r.failed_update_count | default(0),
+                    'yes' if r.rebooted | default(false) else 'no',
+                    'yes' if r.reboot_required | default(false) and not r.rebooted | default(false) else 'no']] -%}
+              {%- endfor -%}
+              {{ ns.rows }}
+          - title: Installed updates
+            columns:
+              - Host
+              - KB
+              - Title
+            rows: "{{ windows_updates_installed }}"
