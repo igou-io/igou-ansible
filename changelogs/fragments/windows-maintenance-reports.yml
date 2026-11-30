@@ -1,0 +1,11 @@
+---
+minor_changes:
+  - >-
+    windows/install_updates - publishes a Slack run summary and a maintenance
+    report (``report_publish``) with each host's build before and after, the
+    installed updates, and reboot state.
+  - >-
+    windows/install_applications - ``windows_apps_upgrade=true`` upgrades
+    every entry without a pinned version or explicit state to the newest
+    release; each run publishes a Slack run summary and a report of the
+    Chocolatey packages whose version changed.

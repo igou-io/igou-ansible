@@ -19,6 +19,7 @@
 - name: Apply Windows install applications
   ansible.builtin.import_playbook: ../../playbooks/windows/install_applications.yaml
   vars:
+    report_publish_enabled: false
     windows_apps:
       - name: 7zip
       - name: notepadplusplus
@@ -80,6 +81,7 @@
   tags:
     - molecule-idempotence-notest
   vars:
+    report_publish_enabled: false
     windows_updates_categories:
       - Definition Updates
     windows_updates_reboot: false
