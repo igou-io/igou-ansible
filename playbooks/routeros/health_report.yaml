@@ -1,0 +1,327 @@
+---
+# Weekly health report and security audit for the RouterOS devices (AAP
+# template routeros_health_report, schedule routeros_health_report_weekly).
+# Read-only apart from the update check, which only asks MikroTik for the
+# latest version.
+#
+# Reads each device over api-ssl: resources and flash, sensors, RouterOS and
+# RouterBOARD firmware updates, enabled services, users, SSH keys, schedulers
+# and scripts, management hardening, certificates, interfaces and (on the
+# router) DHCP leases. The shared health_report tasks compare it with last
+# week's snapshot in s3://host-reports, record findings, publish the page to
+# the maintenance reports site and post to Slack. A device whose API does not
+# answer is reported, not failed.
+#
+# Requires the onepassword-connect-token credential (API, S3 and Slack).
+#
+# Variables (inventory or extra_vars):
+#   ansible_limit        host or group, default routeros
+#   health_report_slack  post the summary to Slack, default true
+#   health_report_store  store snapshots and publish the page, default true
+#                        (false for a local dry run)
+#   slack_channel        default #igoucloud-aap-logs
+#   thresholds           playbooks/health_report/vars/main.yml and below
+- name: Collect RouterOS health and security state
+  hosts: "{{ ansible_limit | default('routeros') }}"
+  gather_facts: false
+  vars_files:
+    - ../health_report/vars/main.yml
+  vars:
+    routeros_health_temp_warn_c: 80
+    routeros_health_cert_warn_days: 60
+    routeros_health_cert_critical_days: 14
+    routeros_health_paths:
+      - system routerboard
+      - system package update
+      - system package
+      - system health
+      - system device-mode
+      - ip service
+      - ip ssh
+      - ip dns
+      - ip neighbor discovery-settings
+      - ip dhcp-server lease
+      - user
+      - user ssh-keys
+      - certificate
+      - system scheduler
+      - system script
+      - tool netwatch
+      - tool mac-server
+      - tool mac-server mac-winbox
+      - tool romon
+      - snmp
+      - snmp community
+      - interface
+  module_defaults:
+    community.routeros.api:
+      hostname: "{{ inventory_hostname }}"
+      username: "{{ routeros_health_api_username | default(omit) }}"
+      password: "{{ routeros_health_api_password | default(omit) }}"
+      port: "{{ routeros_api_connection.port }}"
+      tls: "{{ routeros_api_connection.tls }}"
+      validate_certs: "{{ routeros_api_connection.validate_certs }}"
+  tasks:
+    # set_fact, because vars_files outranks play vars. The 16 MB flash on
+    # the switches normally sits around 90% used.
+    - name: Raise the flash thresholds
+      ansible.builtin.set_fact:
+        health_disk_used_warn_pct: "{{ routeros_health_flash_warn_pct | default(95) }}"
+        health_disk_used_critical_pct: "{{ routeros_health_flash_critical_pct | default(98) }}"
+
+    - name: Resolve the api-ssl credentials once
+      ansible.builtin.set_fact:
+        routeros_health_api_username: "{{ routeros_api_credentials.username }}"
+        routeros_health_api_password: "{{ routeros_api_credentials.password }}"
+      no_log: true
+
+    - name: Read the system resources
+      community.routeros.api:
+        path: system resource
+      delegate_to: localhost
+      register: routeros_health_resource
+      failed_when: false
+
+    - name: Mark the device unreachable
+      ansible.builtin.set_fact:
+        health_unreachable: true
+      when: routeros_health_resource.msg is not sequence or routeros_health_resource.msg is string
+
+    - name: Skip an unreachable device
+      ansible.builtin.meta: end_host
+      when: health_unreachable | default(false)
+
+    # Needs outbound internet; the status field says when the check failed.
+    - name: Ask MikroTik for the latest RouterOS version
+      community.routeros.api:
+        path: system package update
+        cmd: check-for-updates
+      delegate_to: localhost
+      changed_when: false
+      failed_when: false
+
+    - name: Read the device state
+      community.routeros.api:
+        path: "{{ item }}"
+      loop: "{{ routeros_health_paths }}"
+      delegate_to: localhost
+      register: routeros_health_read
+      failed_when: false
+      no_log: true
+
+    - name: Build the snapshot
+      vars:
+        __ros: >-
+          {{ routeros_health_read.results | map(attribute='item')
+             | zip(routeros_health_read.results | map(attribute='msg', default=[])
+                   | map('default', [], true) | map('reject', 'string') | map('list'))
+             | community.general.dict }}
+        __res: "{{ routeros_health_resource.msg | first }}"
+        __rb: "{{ __ros['system routerboard'] | first | default({}) }}"
+        __upd: "{{ __ros['system package update'] | first | default({}) }}"
+        __uptime_s: >-
+          {%- set ns = namespace(s=0) -%}
+          {%- for n, unit in __res.uptime | regex_findall('(\d+)([wdhms])') -%}
+          {%- set ns.s = ns.s + n | int * {'w': 604800, 'd': 86400, 'h': 3600, 'm': 60, 's': 1}[unit] -%}
+          {%- endfor -%}
+          {{ ns.s }}
+        # Rows with a connection field are open sessions, not listeners.
+        __services: >-
+          {{ __ros['ip service'] | rejectattr('connection', 'defined') | rejectattr('disabled')
+             | rejectattr('invalid', 'defined') | list
+             + __ros['ip service'] | rejectattr('connection', 'defined') | rejectattr('disabled')
+             | selectattr('invalid', 'defined') | rejectattr('invalid') | list }}
+        __static_services: "{{ __ros['ip service'] | rejectattr('dynamic') | rejectattr('disabled') | map(attribute='name') | list }}"
+        __certs_in_use: "{{ __ros['ip service'] | map(attribute='certificate', default='none') | reject('none') | reject('equalto', 'none') | unique }}"
+        __users: "{{ __ros['user'] | rejectattr('disabled') }}"
+        __mac: "{{ __ros['tool mac-server'] | first | default({}) }}"
+        __mac_winbox: "{{ __ros['tool mac-server mac-winbox'] | first | default({}) }}"
+        __ssh: "{{ __ros['ip ssh'] | first | default({}) }}"
+        __dns: "{{ __ros['ip dns'] | first | default({}) }}"
+        __discovery: "{{ __ros['ip neighbor discovery-settings'] | first | default({}) }}"
+        __snmp: "{{ __ros['snmp'] | first | default({}) }}"
+        __mode: "{{ __ros['system device-mode'] | first | default({}) }}"
+        __admin: "{{ __ros['user'] | selectattr('name', 'equalto', 'admin') | first | default({}) }}"
+        __rb_behind: "{{ __rb.routerboard | default(false) and __rb['current-firmware'] | default('') != __rb['upgrade-firmware'] | default('') }}"
+      ansible.builtin.set_fact:
+        health_snapshot:
+          collected_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+          os: "RouterOS {{ __res.version }}"
+          kernel: "{{ __res['architecture-name'] }}"
+          hardware: "{{ __res['board-name'] }} ({{ __res['cpu-count'] }} CPUs)"
+          uptime_days: "{{ (__uptime_s | int / 86400) | int }}"
+          booted_at: "{{ '%Y-%m-%d %H:%M' | strftime(now().timestamp() - __uptime_s | int) }}"
+          load: "{{ __res['cpu-load'] }}% CPU"
+          memory:
+            total_mb: "{{ (__res['total-memory'] / 1048576) | int }}"
+            free_pct: "{{ (100 * __res['free-memory'] / __res['total-memory']) | round(1) }}"
+            swap_used_mb: 0
+          volumes:
+            - mount: flash
+              fstype: flash
+              size_gb: "{{ (__res['total-hdd-space'] / 1e9) | round(3) }}"
+              free_gb: "{{ (__res['free-hdd-space'] / 1e9) | round(3) }}"
+              used_pct: "{{ (100 - 100 * __res['free-hdd-space'] / __res['total-hdd-space']) | round(1) }}"
+          disks: []
+          processes: []
+          listeners: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for s in __services -%}
+            {%- set ns.out = ns.out + [{'proto': s.proto | default('tcp'), 'address': s['available-from'] | default('', true) or 'any',
+                                        'port': s.port, 'process': s.name, 'pid': '', 'loopback': false}] -%}
+            {%- endfor -%}
+            {{ ns.out | unique }}
+          accounts:
+            users: "{{ __users | map(attribute='name') | sort }}"
+            admins: "{{ __users | selectattr('group', 'equalto', 'full') | map(attribute='name') | sort }}"
+          persistence: >-
+            {%- set ns = namespace(out=[], cmd='') -%}
+            {%- for s in __ros['system scheduler'] -%}
+            {%- set ns.cmd = s['on-event'] | default('') -%}
+            {%- for r in health_redactions -%}{%- set ns.cmd = ns.cmd | regex_replace(r.pattern, r.replace) -%}{%- endfor -%}
+            {%- set ns.out = ns.out + [{'kind': 'scheduler', 'name': s.name, 'command': ns.cmd[:health_command_max | int]}] -%}
+            {%- endfor -%}
+            {%- for s in __ros['system script'] -%}
+            {%- set ns.out = ns.out + [{'kind': 'script', 'name': s.name, 'command': 'source sha256 ' ~ (s.source | default('') | hash('sha256'))[:16]}] -%}
+            {%- endfor -%}
+            {%- for n in __ros['tool netwatch'] -%}
+            {%- set ns.out = ns.out + [{'kind': 'netwatch', 'name': n.host | default(n.name | default('')),
+                 'command': 'scripts sha256 ' ~ ((n['up-script'] | default('')) ~ (n['down-script'] | default('')) | hash('sha256'))[:16]}] -%}
+            {%- endfor -%}
+            {%- for k in __ros['user ssh-keys'] -%}
+            {%- set ns.out = ns.out + [{'kind': 'ssh key', 'name': k.user ~ ' ' ~ (k.info | default('') or k.fingerprint | default('')), 'command': k.fingerprint | default(k['key-owner'] | default(''))}] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          software: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for pkg in __ros['system package'] if not pkg.available | default(false) -%}
+            {%- set ns.out = ns.out + [{'name': pkg.name, 'version': pkg.version ~ (' (disabled)' if pkg.disabled | default(false) else '')}] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          updates:
+            pending: >-
+              {{ ([('RouterOS ' ~ __upd['installed-version'] | default('?') ~ ' -> ' ~ __upd['latest-version'] | default('?')
+                    ~ ' (' ~ __upd.channel | default('') ~ ', ' ~ __upd.status ~ ')')]
+                  if __upd.status | default('') is search('(?i)new version|downloaded') else [])
+                 + ([('RouterBOARD firmware ' ~ __rb['current-firmware'] ~ ' -> ' ~ __rb['upgrade-firmware'])] if __rb_behind | bool else []) }}
+            reboot_required: "{{ __upd.status | default('') is search('(?i)downloaded|reboot') }}"
+            check_status: "{{ __upd.status | default('not checked') }}"
+          security: >-
+            {%- set plain = __static_services | select('in', ['telnet', 'ftp', 'www', 'api']) | list -%}
+            {%- set community = __ros['snmp community'] | selectattr('name', 'equalto', 'public') | list -%}
+            {%- set ns = namespace(out=[
+              {'name': 'Plain-text management services', 'value': plain | join(', ') or 'none', 'ok': plain | length == 0, 'level': 'warn'},
+              {'name': 'Winbox', 'value': 'enabled' if 'winbox' in __static_services else 'disabled', 'ok': 'winbox' not in __static_services, 'level': 'info'},
+              {'name': 'Default admin user', 'value': ('disabled' if __admin.disabled else 'enabled') if __admin else 'absent',
+               'ok': not __admin or __admin.disabled | bool, 'level': 'warn'},
+              {'name': 'SSH password login', 'value': __ssh['password-authentication'] | default('unknown'),
+               'ok': __ssh['password-authentication'] | default('no') != 'yes', 'level': 'warn'},
+              {'name': 'SSH strong crypto', 'value': __ssh['strong-crypto'] | default('unknown'), 'ok': __ssh['strong-crypto'] | default(false) | bool, 'level': 'info'},
+              {'name': 'MAC Telnet / MAC Winbox interfaces', 'value': __mac['allowed-interface-list'] | default('?') ~ ' / ' ~ __mac_winbox['allowed-interface-list'] | default('?'),
+               'ok': __mac['allowed-interface-list'] | default('none') == 'none' and __mac_winbox['allowed-interface-list'] | default('none') == 'none', 'level': 'warn'},
+              {'name': 'Neighbor discovery interfaces', 'value': __discovery['discover-interface-list'] | default('?'),
+               'ok': __discovery['discover-interface-list'] | default('') != 'all', 'level': 'info'},
+              {'name': 'DNS remote requests', 'value': __dns['allow-remote-requests'] | default(false), 'ok': not __dns['allow-remote-requests'] | default(false), 'level': 'info'},
+              {'name': 'SNMP', 'value': ('enabled' ~ (', community public' if community else '')) if __snmp.enabled | default(false) else 'disabled',
+               'ok': not (__snmp.enabled | default(false) and community), 'level': 'warn'},
+              {'name': 'RoMON', 'value': 'enabled' if (__ros['tool romon'] | first | default({})).enabled | default(false) else 'disabled',
+               'ok': not (__ros['tool romon'] | first | default({})).enabled | default(false), 'level': 'info'},
+              {'name': 'Device mode', 'value': __mode.mode | default('unknown') ~ (', FLAGGED as possibly compromised' if __mode.flagged | default(false) else ''),
+               'ok': not __mode.flagged | default(false), 'level': 'critical'},
+            ]) -%}
+            {%- for c in __ros['certificate'] if c['private-key'] | default(false) and c['invalid-after'] | default('') -%}
+            {%- set days = ((c['invalid-after'] | to_datetime('%Y-%m-%d %H:%M:%S')) - now()).days -%}
+            {%- set used = c.name in __certs_in_use -%}
+            {%- set ns.out = ns.out + [{'name': 'Certificate ' ~ c.name ~ (' (in use)' if used else ' (unused)'),
+                 'value': ('expired ' if days < 0 else 'expires ') ~ c['invalid-after'][:10] ~ ' (' ~ days ~ ' days)',
+                 'ok': days >= routeros_health_cert_warn_days | int,
+                 'level': 'critical' if used and days < routeros_health_cert_critical_days | int else 'warn'}] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          devices: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for l in __ros['ip dhcp-server lease'] -%}
+            {%- set ns.out = ns.out + [{'mac': l['mac-address'] | default(l['active-mac-address'] | default('')),
+                 'name': l['host-name'] | default('') or l.comment | default('') or '?',
+                 'address': l['active-address'] | default(l.address | default(''))}] -%}
+            {%- endfor -%}
+            {{ ns.out | rejectattr('mac', 'equalto', '') | list }}
+          sections:
+            - title: Sensors
+              columns:
+                - Sensor
+                - Value
+              rows: >-
+                {%- set ns = namespace(out=[]) -%}
+                {%- for h in __ros['system health'] -%}
+                {%- set ns.out = ns.out + [[h.name, (h.value | string ~ ' ' ~ h.type | default('')) | trim]] -%}
+                {%- endfor -%}
+                {{ ns.out }}
+            - title: Ethernet ports
+              columns:
+                - Port
+                - Running
+                - Link downs
+                - Comment
+              rows: >-
+                {%- set ns = namespace(out=[]) -%}
+                {%- for i in __ros['interface'] | selectattr('type', 'equalto', 'ether') -%}
+                {%- set ns.out = ns.out + [[i.name, 'yes' if i.running | default(false) else ('disabled' if i.disabled | default(false) else 'no'),
+                                            i['link-downs'] | default(0), i.comment | default('')]] -%}
+                {%- endfor -%}
+                {{ ns.out }}
+            - title: DHCP leases
+              columns:
+                - Host
+                - Address
+                - MAC
+                - Server
+                - Status
+                - Type
+                - Last seen
+              rows: >-
+                {%- set ns = namespace(out=[]) -%}
+                {%- for l in __ros['ip dhcp-server lease'] | sort(attribute='address') -%}
+                {%- set ns.out = ns.out + [[l['host-name'] | default('') or l.comment | default(''), l['active-address'] | default(l.address | default('')),
+                                            l['mac-address'] | default(''), l.server | default(''), l.status | default(''),
+                                            'dynamic' if l.dynamic | default(false) else 'static', l['last-seen'] | default('')]] -%}
+                {%- endfor -%}
+                {{ ns.out }}
+          events: []
+          failed_services: []
+      no_log: true
+
+    - name: Set the RouterOS findings
+      vars:
+        __sensors: "{{ health_snapshot.sections[0].rows }}"
+        __bad_state: "{{ __sensors | selectattr('0', 'search', 'state$') | rejectattr('1', 'equalto', 'ok') | map('join', ': ') | list }}"
+        __hot: >-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for row in __sensors if row[0] is search('temperature') and row[1] is match('^[0-9.]+ C$') -%}
+          {%- if row[1].split()[0] | float >= routeros_health_temp_warn_c | float -%}{%- set ns.out = ns.out + [row | join(': ')] -%}{%- endif -%}
+          {%- endfor -%}
+          {{ ns.out }}
+      ansible.builtin.set_fact:
+        health_os_findings:
+          - level: warn
+            message: "update pending: {{ health_snapshot.updates.pending | join('; ') }}"
+            found: "{{ health_snapshot.updates.pending | length > 0 }}"
+          - level: warn
+            message: "could not check for RouterOS updates: {{ health_snapshot.updates.check_status }}"
+            found: "{{ health_snapshot.updates.check_status is search('(?i)error|could not|failed|not checked') }}"
+          - level: warn
+            message: "sensor state: {{ __bad_state | join(', ') }}"
+            found: "{{ __bad_state | length > 0 }}"
+          - level: warn
+            message: "running hot: {{ __hot | join(', ') }}"
+            found: "{{ __hot | length > 0 }}"
+
+    - name: Compare, record findings and store the snapshot
+      ansible.builtin.import_tasks: ../health_report/tasks/analyze.yaml
+
+- name: Report RouterOS health
+  ansible.builtin.import_playbook: ../health_report/report.yaml
+  vars:
+    health_report_name: routeros_health_report
+    health_report_title: RouterOS health report
+    health_report_limit: routeros

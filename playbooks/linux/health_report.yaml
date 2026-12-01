@@ -14,14 +14,14 @@
 # and the SSH machine credential.
 #
 # Variables (inventory or extra_vars):
-#   ansible_limit        host or group, default metal:boards:vps
+#   ansible_limit        host or group, default metal:boards:vps:rpis
 #   health_report_slack  post the summary to Slack, default true
 #   health_report_store  store snapshots and publish the page, default true
 #                        (false for a local dry run)
 #   slack_channel        default #igoucloud-aap-logs
 #   thresholds           playbooks/health_report/vars/main.yml
 - name: Collect Linux health and security state
-  hosts: "{{ ansible_limit | default('metal:boards:vps') }}"
+  hosts: "{{ ansible_limit | default('metal:boards:vps:rpis') }}"
   gather_facts: false
   become: true
   vars_files:
@@ -418,4 +418,4 @@
   vars:
     health_report_name: linux_health_report
     health_report_title: Linux health report
-    health_report_limit: metal:boards:vps
+    health_report_limit: metal:boards:vps:rpis
