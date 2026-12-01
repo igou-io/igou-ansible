@@ -23,7 +23,7 @@
           schema_version: 1
           name: "{{ report_publish_name }}"
           title: "{{ report_publish_title }}"
-          status: "{{ 'failed' if report_publish_failed else ('changed' if report_publish_changed | bool else 'unchanged') }}"
+          status: "{{ report_publish_status or ('failed' if report_publish_failed else ('changed' if report_publish_changed | bool else 'unchanged')) }}"
           summary: "{{ report_publish_summary }}"
           failed: "{{ report_publish_failed }}"
           generated_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
@@ -169,7 +169,7 @@
           {%- set runs = result.content | b64decode | from_json -%}
           {%- if runs -%}
           {%- set name = result.item.path | basename -%}
-          {%- set ns.out = ns.out + [runs[0] | combine({'name': name, 'url': report_publish_url ~ '/' ~ (name | urlencode) ~ '/latest.html'})] -%}
+          {%- set ns.out = ns.out + [runs[0] | combine({'name': name, 'title_status': runs[0].title ~ ' · ' ~ runs[0].status, 'url': report_publish_url ~ '/' ~ (name | urlencode) ~ '/latest.html'})] -%}
           {%- endif -%}
           {%- endfor -%}
           {{ ns.out }}
