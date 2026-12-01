@@ -1,0 +1,100 @@
+---
+# One windows_drivers entry (loop_var windows_driver) for install_drivers.yaml.
+- name: Mirror the installer in S3 and presign its download
+  delegate_to: localhost
+  connection: local
+  become: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  module_defaults:
+    amazon.aws.s3_object:
+      endpoint_url: "{{ windows_driver_s3.endpoint }}"
+      access_key: "{{ windows_driver_s3.access_key_lookup }}"
+      secret_key: "{{ windows_driver_s3.secret_key_lookup }}"
+      region: "{{ windows_driver_s3.region }}"
+      bucket: "{{ windows_driver_s3.bucket }}"
+  block:
+    - name: Look for the mirrored installer
+      amazon.aws.s3_object:
+        mode: list
+        prefix: "{{ windows_driver_key }}"
+      register: windows_driver_mirror
+
+    - name: Mirror the installer from the vendor
+      when: windows_driver_key not in windows_driver_mirror.s3_keys
+      block:
+        - name: Download the installer from the vendor
+          ansible.builtin.get_url:
+            url: "{{ windows_driver.url }}"
+            dest: "/tmp/{{ windows_driver_file }}"
+            checksum: "sha256:{{ windows_driver.sha256 }}"
+            mode: "0600"
+            timeout: 600
+
+        - name: Upload the installer to the mirror
+          amazon.aws.s3_object:
+            mode: put
+            object: "{{ windows_driver_key }}"
+            src: "/tmp/{{ windows_driver_file }}"
+      always:
+        - name: Remove the local copy
+          ansible.builtin.file:
+            path: "/tmp/{{ windows_driver_file }}"
+            state: absent
+
+    - name: Presign the mirrored installer
+      amazon.aws.s3_object:
+        mode: geturl
+        object: "{{ windows_driver_key }}"
+        expiry: 3600
+      register: windows_driver_presigned
+      no_log: true
+
+- name: Install the driver
+  vars:
+    __path: 'C:\Windows\Temp\{{ windows_driver_file }}'
+  block:
+    - name: Download the installer from the mirror
+      ansible.windows.win_get_url:
+        url: "{{ windows_driver_presigned.url }}"
+        dest: "{{ __path }}"
+        checksum: "{{ windows_driver.sha256 }}"
+        checksum_algorithm: sha256
+      # The presigned URL carries a signature.
+      no_log: true
+
+    - name: Run the installer
+      ansible.windows.win_package:
+        path: "{{ __path }}"
+        arguments: "{{ windows_driver.arguments }}"
+        expected_return_code: "{{ windows_driver.ok_rcs | default([0]) }}"
+        state: present
+      register: windows_driver_install
+  always:
+    - name: Remove the installer
+      ansible.windows.win_file:
+        path: "{{ __path }}"
+        state: absent
+
+- name: Read the driver version after the install
+  ansible.windows.win_powershell:
+    script: |
+      param([string]$Device)
+      @(Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceName -eq $Device | ForEach-Object { "$($_.DriverVersion)" })
+    parameters:
+      Device: "{{ windows_driver.device }}"
+  register: windows_driver_after
+  changed_when: false
+
+- name: Check the device runs the pinned version
+  ansible.builtin.assert:
+    that:
+      - windows_driver.version in windows_driver_after.output
+    fail_msg: "{{ windows_driver.device }} reports {{ windows_driver_after.output | join(', ') }}, not {{ windows_driver.version }}"
+    quiet: true
+
+- name: Record the install
+  ansible.builtin.set_fact:
+    windows_drivers_results: >-
+      {{ windows_drivers_results | default([]) + [windows_driver
+         | combine({'rc': windows_driver_install.rc | default(0)})] }}

@@ -35,8 +35,8 @@
 #                                (default 1200)
 #   windows_updates_exclude_drivers - true sets the ExcludeWUDriversInQualityUpdate
 #                                policy so Windows' own automatic updates stop
-#                                replacing drivers (pin those as Chocolatey
-#                                packages in windows_apps); false removes the
+#                                replacing drivers (pin those in
+#                                windows_drivers, install_drivers.yaml); false removes the
 #                                policy. Unset leaves it alone. Set it in
 #                                host_vars: it is not a play var, which would
 #                                outrank inventory.

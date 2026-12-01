@@ -1,0 +1,125 @@
+---
+# Install pinned vendor drivers from the vendor's own installer, mirrored in S3.
+#
+# Each windows_drivers entry pins one driver by version, download URL and
+# SHA256. A host whose device already runs the pinned version is left alone.
+# Otherwise the installer is copied into s3://<windows_driver_s3.bucket> the
+# first time it is needed (from the vendor URL, checksum-verified), so a
+# vendor re-posting or pulling a build cannot break a later install; the host
+# downloads it from S3 through a short-lived presigned URL, runs it silently
+# and the play checks the device reports the pinned version afterwards.
+#
+# Upgrading a driver is a PR that changes version, url and sha256. The weekly
+# Windows health report warns when the Chocolatey feed has a newer version of
+# an entry's chocolatey_id.
+#
+# Targeting: pass ansible_limit=<host-or-group>. Defaults to the 'windows'
+# inventory group.
+#
+# Variables (host_vars; nothing is installed when windows_drivers is unset):
+#   windows_drivers   - list of drivers. Each entry:
+#                         name:      label and S3 key prefix         (required)
+#                         device:    Win32_PnPSignedDriver DeviceName (required)
+#                         version:   DriverVersion to end up on       (required)
+#                         url:       vendor download URL              (required)
+#                         sha256:    installer checksum               (required)
+#                         arguments: installer command line           (required)
+#                         ok_rcs:    exit codes that mean installed   (default [0])
+#                         chocolatey_id: package that tracks new releases
+#                                    (optional, health report only)
+#   windows_driver_s3 - S3 mirror settings (igou-inventory group_vars/all)
+#   report_publish_enabled - false skips the web report (local dry runs)
+#
+# No reboot is done; an installer that asks for one is reported.
+#
+# Run:
+#   ansible-navigator run playbooks/windows/install_drivers.yaml \
+#     -i igou-inventory/inventory.yaml -e ansible_limit=<host>
+- name: Install pinned vendor drivers
+  hosts: "{{ ansible_limit | default('windows') }}"
+  gather_facts: false
+
+  tasks:
+    - name: Read the installed driver versions
+      ansible.windows.win_powershell:
+        script: |
+          param([string[]]$Devices)
+          $found = @{}
+          Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.DeviceName -in $Devices } |
+            ForEach-Object { $found[$_.DeviceName] = "$($_.DriverVersion)" }
+          $found
+        parameters:
+          Devices: "{{ windows_drivers | default([]) | map(attribute='device') | list }}"
+      register: windows_drivers_before
+      changed_when: false
+
+    - name: Install each driver that is not on its pinned version
+      ansible.builtin.include_tasks: tasks/install_driver.yaml
+      loop: >-
+        {%- set ns = namespace(out=[]) -%}
+        {%- for d in windows_drivers | default([]) if windows_drivers_before.output[0][d.device] | default('') != d.version -%}
+        {%- set ns.out = ns.out + [d] -%}
+        {%- endfor -%}
+        {{ ns.out }}
+      loop_control:
+        loop_var: windows_driver
+        label: "{{ windows_driver.name }} {{ windows_driver.version }}"
+      vars:
+        windows_driver_file: "{{ windows_driver.url | urlsplit('path') | basename }}"
+        windows_driver_key: "{{ windows_driver.name }}/{{ windows_driver_file }}"
+
+    # Only hosts that got this far carry windows_drivers_changes, which is how
+    # the report play tells completed hosts from failed ones.
+    - name: Record this host's driver changes
+      ansible.builtin.set_fact:
+        windows_drivers_changes: >-
+          {%- set ns = namespace(rows=[]) -%}
+          {%- for r in windows_drivers_results | default([]) -%}
+          {%- set ns.rows = ns.rows + [[r.name, windows_drivers_before.output[0][r.device] | default('none'), r.version, r.rc]] -%}
+          {%- endfor -%}
+          {{ ns.rows }}
+
+- name: Report the driver run
+  hosts: localhost
+  gather_facts: false
+  vars:
+    windows_drivers_targets: "{{ query('inventory_hostnames', ansible_limit | default('windows')) }}"
+    windows_drivers_hosts: >-
+      {{ windows_drivers_targets | select('in', hostvars) | map('extract', hostvars)
+         | selectattr('windows_drivers_changes', 'defined') | map(attribute='inventory_hostname') | sort }}
+    windows_drivers_hosts_changed: >-
+      {{ windows_drivers_hosts | map('extract', hostvars) | rejectattr('windows_drivers_changes', 'equalto', [])
+         | map(attribute='inventory_hostname') | list }}
+    windows_drivers_hosts_failed: "{{ windows_drivers_targets | difference(windows_drivers_hosts) | sort }}"
+  tasks:
+    - name: Publish the run summary and report
+      ansible.builtin.include_role:
+        name: report_publish
+      vars:
+        report_publish_name: "{{ awx_job_template_name | default('windows_drivers') }}"
+        report_publish_title: "Windows drivers ({{ awx_job_template_name | default('windows_drivers') }})"
+        report_publish_changed: "{{ windows_drivers_hosts_changed | length > 0 }}"
+        report_publish_failed: "{{ windows_drivers_hosts_failed }}"
+        report_publish_summary: >-
+          Windows drivers: {% for h in windows_drivers_hosts_changed %}{{ h.split('.') | first }}:
+          {% for c in hostvars[h].windows_drivers_changes %}{{ c[0] }} {{ c[1] }} -> {{ c[2] }}{{
+          ' (shutdown and power on to finish)' if c[3] != 0 else '' }}{{ ', ' if not loop.last else '' }}{% endfor %}{{
+          '; ' if not loop.last else '' }}{% else %}{{ windows_drivers_hosts | length }}{{ ' host' if windows_drivers_hosts | length == 1 else ' hosts' }}
+          checked, all drivers on their pinned versions{% endfor %}{%
+          if windows_drivers_hosts_failed %}; FAILED/UNREACHABLE: {{ windows_drivers_hosts_failed | join(', ') }}{% endif %}
+        report_publish_sections:
+          - title: Driver changes
+            columns:
+              - Host
+              - Driver
+              - Before
+              - After
+              - Installer exit code
+            rows: >-
+              {%- set ns = namespace(rows=[]) -%}
+              {%- for h in windows_drivers_hosts_changed -%}
+              {%- for c in hostvars[h].windows_drivers_changes -%}
+              {%- set ns.rows = ns.rows + [[h] + c] -%}
+              {%- endfor -%}
+              {%- endfor -%}
+              {{ ns.rows }}
