@@ -70,7 +70,7 @@ Full snapshots: <code>s3://{{ health_report_s3.bucket | e }}/&lt;host&gt;/&lt;da
   <div class="tile">Memory free <b>{{ s.memory.free_pct }}%</b><span class="muted">of {{ (s.memory.total_mb / 1024) | round(1) }} GB</span></div>
   <div class="tile">Swap used <b>{{ s.memory.swap_used_mb }} MB</b></div>
   <div class="tile">Uptime <b>{{ s.uptime_days }} days</b><span class="muted">booted {{ s.booted_at | e }}</span></div>
-  <div class="tile">Processes <b>{{ s.processes | length }}</b></div>
+  {% if s.processes %}<div class="tile">Processes <b>{{ s.processes | length }}</b></div>{% endif %}
   <div class="tile">Updates pending <b>{{ s.updates.pending | length }}</b><span class="muted">{{ 'reboot pending' if s.updates.reboot_required else 'no reboot pending' }}</span></div>
 </div>
 <p class="muted">{{ s.os | e }} · {{ s.kernel | e }} · {{ s.hardware | e }}</p>
@@ -109,6 +109,18 @@ Full snapshots: <code>s3://{{ health_report_s3.bucket | e }}/&lt;host&gt;/&lt;da
 {% endfor %}
 </table></div></details>
 
+{% for sec in s.sections | default([]) if sec.rows %}
+<h3>{{ sec.title | e }}</h3>
+<details><summary>{{ sec.rows | length }} rows</summary>
+<div class="scroll"><table>
+<tr>{% for c in sec.columns %}<th>{{ c | e }}</th>{% endfor %}</tr>
+{% for row in sec.rows %}
+<tr>{% for v in row %}<td>{{ v | e }}</td>{% endfor %}</tr>
+{% endfor %}
+</table></div></details>
+{% endfor %}
+
+{% if s.processes %}
 <h3>Processes</h3>
 <details><summary>All {{ s.processes | length }} processes, by CPU</summary>
 <div class="scroll"><table>
@@ -124,6 +136,7 @@ Full snapshots: <code>s3://{{ health_report_s3.bucket | e }}/&lt;host&gt;/&lt;da
 <tr><td class="n">{{ p.pid }}</td><td>{{ p.user | e }}</td><td class="n">{{ p.mem_mb }}</td><td class="mono">{{ p.command[:200] | e }}</td></tr>
 {% endfor %}
 </table></div></details>
+{% endif %}
 
 <h3>Persistence</h3>
 <details><summary>{{ s.persistence | length }} startup items</summary>
@@ -142,6 +155,7 @@ Full snapshots: <code>s3://{{ health_report_s3.bucket | e }}/&lt;host&gt;/&lt;da
 <ul class="changes">{% for u in s.updates.pending %}<li>{{ u | e }}</li>{% endfor %}</ul></details>
 {% endif %}
 
+{% if s.processes or s.events or s.failed_services %}
 <h3>Stability</h3>
 <p>{{ s.failed_services | length }} failed services{% if s.failed_services %}: {{ s.failed_services | map('e') | join(', ') }}{% endif %}</p>
 <details><summary>{{ s.events | length }} notable events in the past 7 days</summary>
@@ -151,6 +165,7 @@ Full snapshots: <code>s3://{{ health_report_s3.bucket | e }}/&lt;host&gt;/&lt;da
 <tr><td class="n">{{ ev.time | e }}</td><td>{{ ev.kind | e }}</td><td>{{ ev.source | e }}</td><td class="mono">{{ ev.message[:300] | e }}</td></tr>
 {% endfor %}
 </table></div></details>
+{% endif %}
 {% endif %}
 {% endfor %}
 </body>

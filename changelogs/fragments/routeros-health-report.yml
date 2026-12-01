@@ -1,0 +1,4 @@
+---
+minor_changes:
+  - routeros/health_report.yaml - weekly RouterOS health report and security audit (pending RouterOS and RouterBOARD firmware updates, flash, sensors, services, users, SSH keys, hardening, certificates, ports, DHCP leases) with week-over-week changes and new-device detection, published to the maintenance reports site and Slack.
+  - health_report - shared tasks support optional devices (new MACs against every earlier snapshot) and extra page sections; the page hides empty process and stability sections.
