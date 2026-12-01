@@ -3,6 +3,9 @@
 # template windows_health_report, schedule windows_health_report_weekly).
 # Read-only: Windows Update is searched, not installed.
 #
+# Warns when a pinned driver (windows_drivers, install_drivers.yaml) has a
+# newer release on the Chocolatey feed.
+#
 # Collects resources, volumes and physical-disk health, processes,
 # listeners, local accounts, startup items (auto-start services, non-Microsoft
 # scheduled tasks, Run keys, Startup folders), installed programs, vendor
@@ -342,6 +345,34 @@
           events: "{{ windows_health_events.output }}"
           failed_services: []
       no_log: true
+
+    # install_drivers.yaml pins vendor drivers; the Chocolatey feed is the one
+    # machine-readable source of new releases (Intel's download pages block
+    # scripts). An unreachable feed is skipped, not reported.
+    - name: Look up the newest release of each pinned driver
+      ansible.builtin.uri:
+        url: "https://community.chocolatey.org/api/v2/Packages()?$filter=Id%20eq%20'{{ item.chocolatey_id }}'%20and%20IsLatestVersion"
+        return_content: true
+      loop: "{{ windows_drivers | default([]) | selectattr('chocolatey_id', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.chocolatey_id }}"
+      register: windows_health_driver_releases
+      delegate_to: localhost
+      failed_when: false
+
+    - name: Warn about newer driver releases
+      vars:
+        __latest: "{{ item.content | default('') | regex_search('<d:Version>([^<]+)</d:Version>', '\\1') | first | default('') }}"
+      ansible.builtin.set_fact:
+        health_os_findings: >-
+          {{ health_os_findings | default([]) + [{'level': 'warn', 'found': true,
+             'message': item.item.name ~ ' ' ~ __latest ~ ' is available (pinned ' ~ item.item.version ~ ')'}] }}
+      loop: "{{ windows_health_driver_releases.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when:
+        - __latest | length > 0
+        - __latest is version(item.item.version, '>')
 
     - name: Compare, record findings and store the snapshot
       ansible.builtin.import_tasks: ../health_report/tasks/analyze.yaml
