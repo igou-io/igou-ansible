@@ -28,7 +28,8 @@
 #                                    (optional, health report only)
 #   report_publish_enabled - false skips the web report (local dry runs)
 #
-# No reboot is done; an installer that asks for one is reported.
+# No reboot is done; the installer's exit code is reported, so an ok_rcs code
+# that means "reboot" (Intel: 1014, 1018) is visible in the run summary.
 #
 # Run:
 #   ansible-navigator run playbooks/windows/install_drivers.yaml \
@@ -99,8 +100,7 @@
         report_publish_failed: "{{ windows_drivers_hosts_failed }}"
         report_publish_summary: >-
           Windows drivers: {% for h in windows_drivers_hosts_changed %}{{ h.split('.') | first }}:
-          {% for c in hostvars[h].windows_drivers_changes %}{{ c[0] }} {{ c[1] }} -> {{ c[2] }}{{
-          ' (shutdown and power on to finish)' if c[3] != 0 else '' }}{{ ', ' if not loop.last else '' }}{% endfor %}{{
+          {% for c in hostvars[h].windows_drivers_changes %}{{ c[0] }} {{ c[1] }} -> {{ c[2] }} (installer exit {{ c[3] }}){{ ', ' if not loop.last else '' }}{% endfor %}{{
           '; ' if not loop.last else '' }}{% else %}{{ windows_drivers_hosts | length }}{{ ' host' if windows_drivers_hosts | length == 1 else ' hosts' }}
           checked, all drivers on their pinned versions{% endfor %}{%
           if windows_drivers_hosts_failed %}; FAILED/UNREACHABLE: {{ windows_drivers_hosts_failed | join(', ') }}{% endif %}
