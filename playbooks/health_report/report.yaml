@@ -58,6 +58,9 @@
           (' (' ~ r.findings | length ~ (' finding)' if r.findings | length == 1 else ' findings)')) if r.findings else '' }}{{
           ', ' if not loop.last else '' }}{% endfor %}
         report_publish_changed: false
+        report_publish_status: >-
+          {{ ['critical', 'error', 'warn', 'unreachable', 'ok']
+             | select('in', health_report_by_host.values() | map(attribute='status') | list) | first | default('ok') }}
         report_publish_failed: >-
           {{ health_report_by_host | dict2items | selectattr('value.status', 'in', ['critical', 'error'])
              | map(attribute='key') | list }}

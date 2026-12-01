@@ -1,0 +1,3 @@
+---
+minor_changes:
+  - report_publish - new ``report_publish_status`` overrides the run's changed/unchanged/failed status; the Linux, Windows, RouterOS and macOS health reports pass their worst host status (critical, error, warn, unreachable, then ok), and ``latest.json`` adds ``title_status`` for the Homepage widget.

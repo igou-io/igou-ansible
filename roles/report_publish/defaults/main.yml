@@ -6,6 +6,8 @@
 # Report detail; the caller sets name, title, summary and sections.
 report_publish_changed: false
 report_publish_failed: []
+# Overrides the computed changed/unchanged/failed status.
+report_publish_status: ""
 report_publish_sections: []
 # A caller's own page template replaces the standard section layout.
 report_publish_template: report.html.j2

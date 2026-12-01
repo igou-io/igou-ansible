@@ -4,11 +4,13 @@
 :root {
   --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #ffffff; --line: #e2e2dc;
   --link: #1f5fbf; --changed: #1f5fbf; --unchanged: #8a8a84; --failed: #c0392b;
+  --ok: #2e7d32; --warn: #b26a00;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #161615; --fg: #e8e8e3; --muted: #9a9a93; --card: #1f1f1d; --line: #33332f;
     --link: #7fb0ff; --changed: #7fb0ff; --unchanged: #8a8a84; --failed: #ff7b6b;
+    --ok: #6fcf75; --warn: #ffb84d;
   }
 }
 * { box-sizing: border-box; }
@@ -28,7 +30,9 @@ h2 { font-size: 16px; margin: 28px 0 8px; }
   border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
 .status.changed { color: var(--changed); }
 .status.unchanged { color: var(--unchanged); }
-.status.failed { color: var(--failed); }
+.status.failed, .status.critical, .status.error { color: var(--failed); }
+.status.ok { color: var(--ok); }
+.status.warn, .status.unreachable { color: var(--warn); }
 .scroll { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
 table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
 th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }

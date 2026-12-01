@@ -409,6 +409,10 @@
           {% set ns = namespace(hosts=[]) %}{% for host in macos_report_hosts
           if (hostvars[host].macos_health | default(macos_report_unreachable)).status == 'critical' %}{%
           set ns.hosts = ns.hosts + [host] %}{% endfor %}{{ ns.hosts }}
+        report_publish_status: >-
+          {{ ['critical', 'warn', 'unreachable', 'ok']
+             | select('in', macos_report_hosts | map('extract', hostvars) | map(attribute='macos_health', default=macos_report_unreachable)
+                            | map(attribute='status') | list) | first | default('ok') }}
         report_publish_template: "{{ playbook_dir }}/templates/macos_report.html.j2"
         report_publish_enabled: "{{ macos_report_store | default(true) | bool }}"
 

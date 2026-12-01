@@ -36,6 +36,13 @@ argument_specs:
         type: bool
         default: false
         description: Whether the run changed anything.
+      report_publish_status:
+        type: str
+        default: ""
+        description: >-
+          Overrides the run's status, which is otherwise changed, unchanged
+          or failed. Health reports pass their worst host status (critical, error, warn,
+          unreachable, then ok).
       report_publish_failed:
         type: list
         elements: str
