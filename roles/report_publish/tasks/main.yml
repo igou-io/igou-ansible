@@ -154,6 +154,26 @@
         group: "{{ report_publish_group }}"
         mode: "0644"
 
+    # Homepage's "Maintenance reports" tile lists this file.
+    - name: Write the newest run of every report type as JSON
+      ansible.builtin.copy:
+        content: "{{ __report_publish_latest | to_nice_json }}\n"
+        dest: "{{ report_publish_dir }}/latest.json"
+        owner: "{{ report_publish_owner }}"
+        group: "{{ report_publish_group }}"
+        mode: "0644"
+      vars:
+        __report_publish_latest: >-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for result in __report_publish_type_histories.results if result.content is defined -%}
+          {%- set runs = result.content | b64decode | from_json -%}
+          {%- if runs -%}
+          {%- set name = result.item.path | basename -%}
+          {%- set ns.out = ns.out + [runs[0] | combine({'name': name, 'url': report_publish_url ~ '/' ~ (name | urlencode) ~ '/latest.html'})] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ns.out }}
+
     - name: Return the report link
       ansible.builtin.set_fact:
         report_publish_report_url: "{{ report_publish_url }}/{{ report_publish_name }}/{{ __report_publish_file }}.html"
