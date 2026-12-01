@@ -5,7 +5,8 @@
 #
 # Collects resources, volumes and physical-disk health, processes,
 # listeners, local accounts, startup items (auto-start services, non-Microsoft
-# scheduled tasks, Run keys, Startup folders), installed programs, pending
+# scheduled tasks, Run keys, Startup folders), installed programs, vendor
+# (non-Microsoft) drivers, pending
 # updates, security settings (Defender, firewall, UAC, SMBv1, Secure Boot,
 # BitLocker, RDP, the WinRM listener certificate) and the past week's
 # crash/shutdown events, then hands the snapshot to the shared health_report
@@ -146,6 +147,23 @@
       register: windows_health_software
       changed_when: false
 
+    # Microsoft's inbox drivers change with the OS build, so only the
+    # vendor drivers are tracked. Devices sharing a name (two PCIe ports)
+    # are grouped so the week-over-week diff has one row per device name.
+    - name: List the vendor drivers
+      ansible.windows.win_powershell:
+        script: |
+          Get-CimInstance Win32_PnPSignedDriver |
+            Where-Object { $_.DeviceName -and $_.DriverVersion -and $_.DriverProviderName -ne 'Microsoft' } |
+            Group-Object DeviceName | Sort-Object Name | ForEach-Object {
+              $d = $_.Group[0]
+              [PSCustomObject]@{
+                device = $_.Name; class = "$($d.DeviceClass)"; provider = "$($d.DriverProviderName)".Trim()
+                version = (@($_.Group.DriverVersion | Sort-Object -Unique) -join ', ')
+                date = if ($d.DriverDate) { $d.DriverDate.ToString('yyyy-MM-dd') } else { '' } } }
+      register: windows_health_drivers
+      changed_when: false
+
     - name: Search for pending updates
       ansible.windows.win_updates:
         state: searched
@@ -266,6 +284,21 @@
             {%- endfor -%}
             {{ ns.out }}
           software: "{{ windows_health_software.output }}"
+          drivers: "{{ windows_health_drivers.output }}"
+          sections:
+            - title: Drivers
+              columns:
+                - Device
+                - Class
+                - Provider
+                - Version
+                - Date
+              rows: >-
+                {%- set ns = namespace(out=[]) -%}
+                {%- for d in windows_health_drivers.output -%}
+                {%- set ns.out = ns.out + [[d.device, d.class, d.provider, d.version, d.date]] -%}
+                {%- endfor -%}
+                {{ ns.out }}
           updates:
             pending: "{{ windows_health_updates.updates | default({}) | dict2items | map(attribute='value.title') | list }}"
             reboot_required: "{{ __s.reboot_pending | bool or windows_health_updates.reboot_required | default(false) }}"
