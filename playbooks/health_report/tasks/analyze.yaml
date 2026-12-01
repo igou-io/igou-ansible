@@ -21,8 +21,8 @@
 #                unexpected_shutdown, oom, hardware, crash, kernel_error
 #   failed_services: [names]
 # Optional:
-#   drivers:     [{device, class, provider, version, date}]; version changes
-#                are listed like software (skipped until the previous
+#   drivers:     [{device, class, provider, version, date}]; new, removed and
+#                changed drivers are warnings (skipped until the previous
 #                snapshot has drivers)
 #   devices:     [{mac, name, address}] seen on the network; a MAC never seen
 #                in any earlier snapshot (devices_seen) is a new device
@@ -55,12 +55,14 @@
          | map('join', ': ') | zip(__prev.persistence | default([]) | map(attribute='command')) | community.general.dict }}
     __drv_cur: "{{ __cur.drivers | default([]) | items2dict(key_name='device', value_name='version') }}"
     __versioned:
-      - added: installed
+      - level: info
+        added: installed
         removed: removed
         changed: ''
         cur: "{{ __cur.software | items2dict(key_name='name', value_name='version') }}"
         prev: "{{ __prev.software | default([]) | items2dict(key_name='name', value_name='version') }}"
-      - added: new driver
+      - level: warn
+        added: new driver
         removed: driver removed
         changed: 'driver '
         cur: "{{ __drv_cur }}"
@@ -110,13 +112,13 @@
       {%- endfor -%}
       {%- for v in __versioned -%}
       {%- for name in v.cur.keys() | difference(v.prev.keys()) | sort -%}
-      {%- set ns.out = ns.out + [{'level': 'info', 'area': 'software', 'text': v.added ~ ' ' ~ name ~ ' ' ~ v.cur[name]}] -%}
+      {%- set ns.out = ns.out + [{'level': v.level, 'area': 'software', 'text': v.added ~ ' ' ~ name ~ ' ' ~ v.cur[name]}] -%}
       {%- endfor -%}
       {%- for name in v.prev.keys() | difference(v.cur.keys()) | sort -%}
-      {%- set ns.out = ns.out + [{'level': 'info', 'area': 'software', 'text': v.removed ~ ' ' ~ name ~ ' ' ~ v.prev[name]}] -%}
+      {%- set ns.out = ns.out + [{'level': v.level, 'area': 'software', 'text': v.removed ~ ' ' ~ name ~ ' ' ~ v.prev[name]}] -%}
       {%- endfor -%}
       {%- for name, version in v.cur.items() | sort if name in v.prev and v.prev[name] != version -%}
-      {%- set ns.out = ns.out + [{'level': 'info', 'area': 'software', 'text': v.changed ~ name ~ ' ' ~ v.prev[name] ~ ' -> ' ~ version}] -%}
+      {%- set ns.out = ns.out + [{'level': v.level, 'area': 'software', 'text': v.changed ~ name ~ ' ' ~ v.prev[name] ~ ' -> ' ~ version}] -%}
       {%- endfor -%}
       {%- endfor -%}
       {%- for d in __cur.devices | default([]) if d.mac not in __dev_seen -%}
