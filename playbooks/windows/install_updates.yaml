@@ -33,6 +33,13 @@
 #                                (default false)
 #   windows_updates_reboot_timeout - seconds to wait for each reboot
 #                                (default 1200)
+#   windows_updates_exclude_drivers - true sets the ExcludeWUDriversInQualityUpdate
+#                                policy so Windows' own automatic updates stop
+#                                replacing drivers (pin those as Chocolatey
+#                                packages in windows_apps); false removes the
+#                                policy. Unset leaves it alone. Set it in
+#                                host_vars: it is not a play var, which would
+#                                outrank inventory.
 #   report_publish_enabled     - false skips the web report (local dry runs)
 #
 # The last play publishes the Slack run summary and the detailed report
@@ -69,6 +76,15 @@
       ansible.windows.win_reg_stat:
         path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion
       register: windows_updates_version_before
+
+    - name: Set whether Windows Update may install drivers
+      ansible.windows.win_regedit:
+        path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate
+        name: ExcludeWUDriversInQualityUpdate
+        data: 1
+        type: dword
+        state: "{{ 'present' if windows_updates_exclude_drivers | bool else 'absent' }}"
+      when: windows_updates_exclude_drivers is defined
 
     - name: Search for and install updates
       ansible.windows.win_updates:
