@@ -17,7 +17,7 @@ directory. Operational documentation lives in the [igou-docs vault](https://gith
 | `install_applications.yaml` | Declarative application management with Chocolatey |
 | `manage_local_users.yaml` | Local users and groups |
 | `install_updates.yaml` | Windows Update with optional reboot-until-clean loop |
-| `install_drivers.yaml` | Pinned vendor drivers from the vendor installer, mirrored in S3 |
+| `install_drivers.yaml` | Pinned vendor drivers from the vendor installer |
 | `configure_firewall.yaml` | Firewall profiles + declarative rule list |
 | `manage_services.yaml` | Service state and startup mode |
 | `create_scheduled_task.yaml` | Scheduled tasks (Windows cron) |
