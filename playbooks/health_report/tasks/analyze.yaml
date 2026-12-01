@@ -21,6 +21,9 @@
 #                unexpected_shutdown, oom, hardware, crash, kernel_error
 #   failed_services: [names]
 # Optional:
+#   drivers:     [{device, class, provider, version, date}]; new, removed and
+#                changed drivers are warnings (skipped until the previous
+#                snapshot has drivers)
 #   devices:     [{mac, name, address}] seen on the network; a MAC never seen
 #                in any earlier snapshot (devices_seen) is a new device
 #   sections:    [{title, columns, rows}] extra tables for the page
@@ -50,8 +53,20 @@
     __persist_prev: >-
       {{ __prev.persistence | default([]) | map(attribute='kind') | zip(__prev.persistence | default([]) | map(attribute='name'))
          | map('join', ': ') | zip(__prev.persistence | default([]) | map(attribute='command')) | community.general.dict }}
-    __soft_cur: "{{ __cur.software | items2dict(key_name='name', value_name='version') }}"
-    __soft_prev: "{{ __prev.software | default([]) | items2dict(key_name='name', value_name='version') }}"
+    __drv_cur: "{{ __cur.drivers | default([]) | items2dict(key_name='device', value_name='version') }}"
+    __versioned:
+      - level: info
+        added: installed
+        removed: removed
+        changed: ''
+        cur: "{{ __cur.software | items2dict(key_name='name', value_name='version') }}"
+        prev: "{{ __prev.software | default([]) | items2dict(key_name='name', value_name='version') }}"
+      - level: warn
+        added: new driver
+        removed: driver removed
+        changed: 'driver '
+        cur: "{{ __drv_cur }}"
+        prev: "{{ __prev.drivers | items2dict(key_name='device', value_name='version') if __prev.drivers is defined else __drv_cur }}"
     __vol_prev: "{{ __prev.volumes | default([]) | items2dict(key_name='mount', value_name='used_pct') }}"
     __dev_seen: "{{ __prev.devices_seen | default(__prev.devices | default([]) | map(attribute='mac') | list) }}"
     __sets:
@@ -95,14 +110,16 @@
       {%- set ns.out = ns.out + [{'level': 'warn', 'area': 'persistence',
                                   'text': name ~ ' now runs ' ~ command ~ ' (was ' ~ __persist_prev[name] ~ ')'}] -%}
       {%- endfor -%}
-      {%- for name in __soft_cur.keys() | difference(__soft_prev.keys()) | sort -%}
-      {%- set ns.out = ns.out + [{'level': 'info', 'area': 'software', 'text': 'installed ' ~ name ~ ' ' ~ __soft_cur[name]}] -%}
+      {%- for v in __versioned -%}
+      {%- for name in v.cur.keys() | difference(v.prev.keys()) | sort -%}
+      {%- set ns.out = ns.out + [{'level': v.level, 'area': 'software', 'text': v.added ~ ' ' ~ name ~ ' ' ~ v.cur[name]}] -%}
       {%- endfor -%}
-      {%- for name in __soft_prev.keys() | difference(__soft_cur.keys()) | sort -%}
-      {%- set ns.out = ns.out + [{'level': 'info', 'area': 'software', 'text': 'removed ' ~ name ~ ' ' ~ __soft_prev[name]}] -%}
+      {%- for name in v.prev.keys() | difference(v.cur.keys()) | sort -%}
+      {%- set ns.out = ns.out + [{'level': v.level, 'area': 'software', 'text': v.removed ~ ' ' ~ name ~ ' ' ~ v.prev[name]}] -%}
       {%- endfor -%}
-      {%- for name, version in __soft_cur.items() | sort if name in __soft_prev and __soft_prev[name] != version -%}
-      {%- set ns.out = ns.out + [{'level': 'info', 'area': 'software', 'text': name ~ ' ' ~ __soft_prev[name] ~ ' -> ' ~ version}] -%}
+      {%- for name, version in v.cur.items() | sort if name in v.prev and v.prev[name] != version -%}
+      {%- set ns.out = ns.out + [{'level': v.level, 'area': 'software', 'text': v.changed ~ name ~ ' ' ~ v.prev[name] ~ ' -> ' ~ version}] -%}
+      {%- endfor -%}
       {%- endfor -%}
       {%- for d in __cur.devices | default([]) if d.mac not in __dev_seen -%}
       {%- set ns.out = ns.out + [{'level': 'warn', 'area': 'network', 'text': 'new device on the network: ' ~ d.mac ~ ' ' ~ d.name ~ ' (' ~ d.address ~ ')'}] -%}
