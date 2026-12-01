@@ -20,6 +20,10 @@
 #   events:      [{time, kind, source, message}], past 7 days; kinds: panic,
 #                unexpected_shutdown, oom, hardware, crash, kernel_error
 #   failed_services: [names]
+# Optional:
+#   devices:     [{mac, name, address}] seen on the network; a MAC never seen
+#                in any earlier snapshot (devices_seen) is a new device
+#   sections:    [{title, columns, rows}] extra tables for the page
 - name: Fetch the previous snapshot
   ansible.builtin.include_tasks: history.yaml
   vars:
@@ -49,6 +53,7 @@
     __soft_cur: "{{ __cur.software | items2dict(key_name='name', value_name='version') }}"
     __soft_prev: "{{ __prev.software | default([]) | items2dict(key_name='name', value_name='version') }}"
     __vol_prev: "{{ __prev.volumes | default([]) | items2dict(key_name='mount', value_name='used_pct') }}"
+    __dev_seen: "{{ __prev.devices_seen | default(__prev.devices | default([]) | map(attribute='mac') | list) }}"
     __sets:
       - area: exposure
         what: network listener
@@ -98,6 +103,9 @@
       {%- endfor -%}
       {%- for name, version in __soft_cur.items() | sort if name in __soft_prev and __soft_prev[name] != version -%}
       {%- set ns.out = ns.out + [{'level': 'info', 'area': 'software', 'text': name ~ ' ' ~ __soft_prev[name] ~ ' -> ' ~ version}] -%}
+      {%- endfor -%}
+      {%- for d in __cur.devices | default([]) if d.mac not in __dev_seen -%}
+      {%- set ns.out = ns.out + [{'level': 'warn', 'area': 'network', 'text': 'new device on the network: ' ~ d.mac ~ ' ' ~ d.name ~ ' (' ~ d.address ~ ')'}] -%}
       {%- endfor -%}
       {%- for v in __cur.volumes if v.mount in __vol_prev and v.used_pct - __vol_prev[v.mount] | float >= health_disk_growth_warn_pct | float -%}
       {%- set ns.out = ns.out + [{'level': 'warn', 'area': 'disk',
@@ -190,8 +198,14 @@
       previous: "{{ (health_snapshot_previous | default({})).collected_at | default('') }}"
 
 - name: Add the findings to the snapshot
+  vars:
+    __dev_seen: >-
+      {{ ((health_snapshot_previous | default({})).devices_seen | default([])
+          + health_snapshot.devices | default([]) | map(attribute='mac') | list) | unique | sort }}
   ansible.builtin.set_fact:
-    health_snapshot: "{{ health_snapshot | combine({'health': health_report, 'changes': health_changes}) }}"
+    health_snapshot: >-
+      {{ health_snapshot | combine({'health': health_report, 'changes': health_changes}
+           | combine({'devices_seen': __dev_seen} if health_snapshot.devices is defined else {})) }}
   no_log: true
 
 - name: Store the snapshot
