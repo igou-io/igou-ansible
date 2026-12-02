@@ -1,0 +1,51 @@
+---
+# Create or update one lab_agents API_CREDENTIAL item, replacing only the
+# generated fields. Inputs: vps_access_item_title, vps_access_item_fields,
+# vps_access_vault_id and vps_access_items (the vault's item listing).
+- name: Require an unambiguous access item {{ vps_access_item_title }}
+  ansible.builtin.assert:
+    that:
+      - vps_access_items.json | selectattr('title', 'equalto', vps_access_item_title) | list | length <= 1
+    fail_msg: Multiple {{ vps_access_item_title }} items exist; do not overwrite an ambiguous credential.
+  no_log: true
+
+- name: Read the existing access item privately {{ vps_access_item_title }}
+  ansible.builtin.uri:
+    url: "{{ vps_connect_host_lookup }}/v1/vaults/{{ vps_access_vault_id }}/items/{{ (vps_access_items.json | selectattr('title', 'equalto', vps_access_item_title) | first).id }}"
+    headers:
+      Authorization: "Bearer {{ vps_connect_token_lookup }}"
+    return_content: true
+  delegate_to: localhost
+  become: false
+  register: vps_access_existing_item
+  when: vps_access_items.json | selectattr('title', 'equalto', vps_access_item_title) | list | length == 1
+  no_log: true
+
+- name: Create or update changed credentials through Connect {{ vps_access_item_title }}
+  ansible.builtin.uri:
+    url: >-
+      {{ vps_connect_host_lookup }}/v1/vaults/{{ vps_access_vault_id }}/items{{
+         '/' ~ vps_access_existing_item.json.id if vps_access_existing_item.json is defined else '' }}
+    method: "{{ 'PUT' if vps_access_existing_item.json is defined else 'POST' }}"
+    headers:
+      Authorization: "Bearer {{ vps_connect_token_lookup }}"
+    body_format: json
+    body: >-
+      {{ (vps_access_existing_item.json | default({})) | combine({
+           'vault': {'id': vps_access_vault_id},
+           'title': vps_access_item_title,
+           'category': 'API_CREDENTIAL',
+           'fields': (vps_access_existing_item.json.fields | default([]) |
+             rejectattr('label', 'in', vps_access_item_fields | map(attribute='label') | list) | list) + vps_access_item_fields}) }}
+    status_code:
+      - 200
+      - 201
+  delegate_to: localhost
+  become: false
+  when: >-
+    (vps_access_existing_item.json.fields | default([]) |
+      selectattr('label', 'in', vps_access_item_fields | map(attribute='label') | list) |
+      items2dict(key_name='label', value_name='value')) !=
+    (vps_access_item_fields | items2dict(key_name='label', value_name='value'))
+  changed_when: true
+  no_log: true
