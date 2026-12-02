@@ -32,6 +32,27 @@
       delay: 2
       no_log: true
 
+    - name: Read the generated scratch publisher credential through the API
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ vps_admin_kubeconfig }}"
+        api_version: v1
+        kind: Secret
+        name: scratch-publisher-token
+        namespace: scratch
+      register: vps_scratch_access
+      until:
+        - vps_scratch_access.resources | length == 1
+        - vps_scratch_access.resources[0].get('data', {}).get('token', '') | length > 0
+      retries: 15
+      delay: 2
+      no_log: true
+
+    - name: Read the VPS tailnet address for clients without MagicDNS
+      ansible.builtin.command:
+        cmd: tailscale ip -4
+      register: vps_tailnet_ip
+      changed_when: false
+
     - name: Resolve the management vault ID
       ansible.builtin.uri:
         url: "{{ vps_connect_host_lookup }}/v1/vaults"
@@ -59,25 +80,6 @@
       register: vps_access_items
       no_log: true
 
-    - name: Require an unambiguous access item
-      ansible.builtin.assert:
-        that:
-          - vps_access_items.json | selectattr('title', 'equalto', 'vps-k3s') | list | length <= 1
-        fail_msg: Multiple vps-k3s items exist; do not overwrite an ambiguous credential.
-      no_log: true
-
-    - name: Read the existing management item privately
-      ansible.builtin.uri:
-        url: "{{ vps_connect_host_lookup }}/v1/vaults/{{ vps_access_vault_id }}/items/{{ (vps_access_items.json | selectattr('title', 'equalto', 'vps-k3s') | first).id }}"
-        headers:
-          Authorization: "Bearer {{ vps_connect_token_lookup }}"
-        return_content: true
-      delegate_to: localhost
-      become: false
-      register: vps_access_existing_item
-      when: vps_access_items.json | selectattr('title', 'equalto', 'vps-k3s') | list | length == 1
-      no_log: true
-
     - name: Prepare the generated management credential fields privately
       ansible.builtin.set_fact:
         vps_access_fields:
@@ -98,31 +100,37 @@
                   replace('https://127.0.0.1:6443', 'https://' ~ vps_tailnet_fqdn ~ ':6443')) | b64encode }}
       no_log: true
 
-    - name: Create or update changed management credentials through Connect
-      ansible.builtin.uri:
-        url: >-
-          {{ vps_connect_host_lookup }}/v1/vaults/{{ vps_access_vault_id }}/items{{
-             '/' ~ vps_access_existing_item.json.id if vps_access_existing_item.json is defined else '' }}
-        method: "{{ 'PUT' if vps_access_existing_item.json is defined else 'POST' }}"
-        headers:
-          Authorization: "Bearer {{ vps_connect_token_lookup }}"
-        body_format: json
-        body: >-
-          {{ (vps_access_existing_item.json | default({})) | combine({
-               'vault': {'id': vps_access_vault_id},
-               'title': 'vps-k3s',
-               'category': 'API_CREDENTIAL',
-               'fields': (vps_access_existing_item.json.fields | default([]) |
-                 rejectattr('label', 'in', vps_access_fields | map(attribute='label') | list) | list) + vps_access_fields}) }}
-        status_code:
-          - 200
-          - 201
-      delegate_to: localhost
-      become: false
-      when: >-
-        (vps_access_existing_item.json.fields | default([]) |
-          selectattr('label', 'in', vps_access_fields | map(attribute='label') | list) |
-          items2dict(key_name='label', value_name='value')) !=
-        (vps_access_fields | items2dict(key_name='label', value_name='value'))
-      changed_when: true
+    - name: Prepare the scratch publisher kubeconfig privately
+      ansible.builtin.set_fact:
+        vps_scratch_fields:
+          - id: kubeconfig
+            label: kubeconfig
+            type: CONCEALED
+            value: >-
+              {{ {
+                   'apiVersion': 'v1',
+                   'kind': 'Config',
+                   'clusters': [{'name': 'vps', 'cluster': {
+                     'server': 'https://' ~ vps_tailnet_ip.stdout | trim ~ ':6443',
+                     'tls-server-name': vps_tailnet_fqdn,
+                     'certificate-authority-data': vps_admin_kubeconfig.clusters[0].cluster['certificate-authority-data']}}],
+                   'users': [{'name': 'scratch-publisher', 'user': {
+                     'token': vps_scratch_access.resources[0]['data']['token'] | b64decode}}],
+                   'contexts': [{'name': 'vps-scratch', 'context': {
+                     'cluster': 'vps', 'user': 'scratch-publisher', 'namespace': 'scratch'}}],
+                   'current-context': 'vps-scratch'
+                 } | to_nice_yaml | b64encode }}
       no_log: true
+
+    - name: Publish management and scratch credentials through Connect
+      ansible.builtin.include_tasks: tasks/publish-vps-access-item.yml
+      vars:
+        vps_access_item_title: "{{ item.title }}"
+        vps_access_item_fields: "{{ item.fields }}"
+      loop:
+        - title: vps-k3s
+          fields: "{{ vps_access_fields }}"
+        - title: vps-scratch
+          fields: "{{ vps_scratch_fields }}"
+      loop_control:
+        label: "{{ item.title }}"
