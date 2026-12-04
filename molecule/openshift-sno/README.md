@@ -28,7 +28,8 @@ Kubernetes API.
 
 - igou-openshift `components/multicluster-engine` (assisted-service) and the
   `ansible-molecule` RBAC for InfraEnvs, Agents, ClusterDeployments and
-  AgentClusterInstalls in `molecule`.
+  AgentClusterInstalls in `molecule`, and to join the `default`
+  ManagedClusterSet.
 - The `img4.22.22-x86-64-appsub` ClusterImageSet, which MCE keeps current. Set
   `openshift_sno_image_set` for another release; the release needs an RHCOS
   image in `AgentServiceConfig` (4.21 and later by default).

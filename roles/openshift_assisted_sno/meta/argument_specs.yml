@@ -27,6 +27,13 @@ argument_specs:
         type: str
         default: 10-0-2-2.nip.io
         description: Base domain. Its names must resolve to the node's address inside the guest.
+      openshift_assisted_sno_cluster_set:
+        type: str
+        default: default
+        description: >-
+          ManagedClusterSet label on the ClusterDeployment. MCE's admission
+          webhook requires the caller to have create on
+          managedclustersets/join for it.
       openshift_assisted_sno_image_set:
         type: str
         description: >-

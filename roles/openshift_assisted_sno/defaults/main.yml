@@ -5,6 +5,10 @@
 openshift_assisted_sno_cluster_name: sno
 openshift_assisted_sno_base_domain: 10-0-2-2.nip.io
 
+# ManagedClusterSet the ClusterDeployment joins. The caller needs
+# `create managedclustersets/join` on it.
+openshift_assisted_sno_cluster_set: default
+
 # Networks. The machine network is KubeVirt's masquerade subnet. Cluster and
 # service networks must not overlap the hosting cluster's (10.128.0.0/14 and
 # 172.30.0.0/16 on ocp), or the guest cannot reach the outer DNS service.

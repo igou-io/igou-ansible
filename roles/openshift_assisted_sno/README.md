@@ -14,7 +14,10 @@ role can own its lifecycle.
 - MCE with assisted-service enabled on the hub (igou-openshift
   `components/multicluster-engine`), and a current `ClusterImageSet`.
 - `kubernetes.core` and access to InfraEnvs, Agents, ClusterDeployments and
-  AgentClusterInstalls in the target namespace.
+  AgentClusterInstalls in the target namespace, plus `create` on
+  `managedclustersets/join` for `openshift_assisted_sno_cluster_set`
+  (`default`): MCE's admission webhook checks it for every new
+  ClusterDeployment.
 - A VM in that namespace with a masquerade pod-network interface, a blank root
   disk first in the boot order and the ISO as a CD-ROM. Masquerade gives the
   node the fixed address `10.0.2.2`, which the default machine network and

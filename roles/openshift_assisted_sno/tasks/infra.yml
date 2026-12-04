@@ -31,6 +31,10 @@
       metadata:
         name: "{{ openshift_assisted_sno_name }}"
         namespace: "{{ openshift_assisted_sno_namespace }}"
+        # MCE's ocm-validating-webhook requires the creator to have
+        # managedclustersets/join on the set named here.
+        labels:
+          cluster.open-cluster-management.io/clusterset: "{{ openshift_assisted_sno_cluster_set }}"
       spec:
         baseDomain: "{{ openshift_assisted_sno_base_domain }}"
         clusterName: "{{ openshift_assisted_sno_cluster_name }}"
