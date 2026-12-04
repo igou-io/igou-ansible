@@ -1,0 +1,5 @@
+---
+# Label InfraEnv puts on its Agents; ClusterDeployment selects on it too.
+__openshift_assisted_sno_agent_label: agent-install.openshift.io/sno-run
+# Label assisted-service puts on every Agent with the InfraEnv's name.
+__openshift_assisted_sno_infraenv_label: infraenvs.agent-install.openshift.io

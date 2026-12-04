@@ -1,0 +1,4 @@
+---
+minor_changes:
+  - openshift_assisted_sno - new role that builds a disposable single-node OpenShift cluster through MCE's assisted installer (``infra``, ``install`` and ``destroy`` entry points) for a KubeVirt VM on the pod network, and writes an admin kubeconfig pointed at a reachable API endpoint.
+  - molecule - new ``openshift-sno`` scenario that installs a single-node cluster from scratch on one Molecule guest and verifies cluster health and route serving through the published ingress NodePort.

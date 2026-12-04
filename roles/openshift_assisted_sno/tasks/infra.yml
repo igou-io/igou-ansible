@@ -1,0 +1,116 @@
+---
+- name: infra | Require the inputs the infra step needs
+  ansible.builtin.assert:
+    that:
+      - openshift_assisted_sno_image_set | default('') | length > 0
+      - openshift_assisted_sno_pull_secret | default('') | length > 0
+      - openshift_assisted_sno_ssh_public_key | default('') | length > 0
+    fail_msg: Set openshift_assisted_sno_image_set, _pull_secret and _ssh_public_key.
+    quiet: true
+
+- name: infra | Store the pull secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      type: kubernetes.io/dockerconfigjson
+      metadata:
+        name: "{{ openshift_assisted_sno_name }}-pull-secret"
+        namespace: "{{ openshift_assisted_sno_namespace }}"
+      data:
+        .dockerconfigjson: "{{ openshift_assisted_sno_pull_secret | b64encode }}"
+  no_log: true
+
+- name: infra | Create the ClusterDeployment
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: hive.openshift.io/v1
+      kind: ClusterDeployment
+      metadata:
+        name: "{{ openshift_assisted_sno_name }}"
+        namespace: "{{ openshift_assisted_sno_namespace }}"
+      spec:
+        baseDomain: "{{ openshift_assisted_sno_base_domain }}"
+        clusterName: "{{ openshift_assisted_sno_cluster_name }}"
+        clusterInstallRef:
+          group: extensions.hive.openshift.io
+          kind: AgentClusterInstall
+          name: "{{ openshift_assisted_sno_name }}"
+          version: v1beta1
+        platform:
+          agentBareMetal:
+            agentSelector:
+              matchLabels: "{{ {__openshift_assisted_sno_agent_label: openshift_assisted_sno_name} }}"
+        pullSecretRef:
+          name: "{{ openshift_assisted_sno_name }}-pull-secret"
+
+- name: infra | Create the AgentClusterInstall
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: extensions.hive.openshift.io/v1beta1
+      kind: AgentClusterInstall
+      metadata:
+        name: "{{ openshift_assisted_sno_name }}"
+        namespace: "{{ openshift_assisted_sno_namespace }}"
+        annotations:
+          agent-install.openshift.io/ignored-host-validations: "{{ openshift_assisted_sno_ignored_host_validations | join(',') }}"
+      spec:
+        clusterDeploymentRef:
+          name: "{{ openshift_assisted_sno_name }}"
+        imageSetRef:
+          name: "{{ openshift_assisted_sno_image_set }}"
+        platformType: None
+        provisionRequirements:
+          controlPlaneAgents: 1
+        sshPublicKey: "{{ openshift_assisted_sno_ssh_public_key }}"
+        networking:
+          networkType: OVNKubernetes
+          userManagedNetworking: true
+          machineNetwork:
+            - cidr: "{{ openshift_assisted_sno_machine_network }}"
+          clusterNetwork:
+            - cidr: "{{ openshift_assisted_sno_cluster_network }}"
+              hostPrefix: "{{ openshift_assisted_sno_cluster_network_host_prefix }}"
+          serviceNetwork:
+            - "{{ openshift_assisted_sno_service_network }}"
+
+- name: infra | Create the InfraEnv
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: agent-install.openshift.io/v1beta1
+      kind: InfraEnv
+      metadata:
+        name: "{{ openshift_assisted_sno_name }}"
+        namespace: "{{ openshift_assisted_sno_namespace }}"
+      spec:
+        clusterRef:
+          name: "{{ openshift_assisted_sno_name }}"
+          namespace: "{{ openshift_assisted_sno_namespace }}"
+        agentLabels: "{{ {__openshift_assisted_sno_agent_label: openshift_assisted_sno_name} }}"
+        cpuArchitecture: x86_64
+        imageType: full-iso
+        pullSecretRef:
+          name: "{{ openshift_assisted_sno_name }}-pull-secret"
+        sshAuthorizedKey: "{{ openshift_assisted_sno_ssh_public_key }}"
+
+- name: infra | Wait for the discovery ISO
+  kubernetes.core.k8s_info:
+    api_version: agent-install.openshift.io/v1beta1
+    kind: InfraEnv
+    name: "{{ openshift_assisted_sno_name }}"
+    namespace: "{{ openshift_assisted_sno_namespace }}"
+  register: __openshift_assisted_sno_infraenv
+  until: >-
+    (__openshift_assisted_sno_infraenv.resources | first | default({})).get('status', {}).get('isoDownloadURL', '') | length > 0
+  retries: "{{ (openshift_assisted_sno_iso_timeout / 10) | int }}"
+  delay: 10
+  no_log: true
+
+- name: infra | Return the discovery ISO URL
+  ansible.builtin.set_fact:
+    openshift_assisted_sno_iso_url: "{{ (__openshift_assisted_sno_infraenv.resources | first).status.isoDownloadURL }}"
+  no_log: true

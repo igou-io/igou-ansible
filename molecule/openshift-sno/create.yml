@@ -1,0 +1,98 @@
+---
+- name: Require the intended cluster, Casval and assisted-installer access
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Read the API server selected by the credential profile
+      ansible.builtin.command: oc whoami --show-server
+      register: openshift_sno_server
+      changed_when: false
+
+    - name: Require ocp and a Molecule ephemeral directory
+      ansible.builtin.assert:
+        that:
+          - openshift_sno_server.stdout == 'https://api.ocp.igou.systems:6443'
+          - molecule_storage_profile in molecule_storage_profiles
+          - molecule_ephemeral_directory | length > 0
+        fail_msg: Run from the repository root with the ocp-ansible-molecule profile.
+
+    - name: Check access to assisted-installer resources in the test namespace
+      kubernetes.core.k8s_info:
+        api_version: extensions.hive.openshift.io/v1beta1
+        kind: AgentClusterInstall
+        namespace: "{{ molecule_namespace }}"
+
+    - name: Check Casval for the local storage profile
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Node
+        name: "{{ molecule_casval_node }}"
+      register: openshift_sno_casval
+      when: molecule_storage_profile == 'casval'
+
+    - name: Require a Ready and schedulable Casval
+      ansible.builtin.assert:
+        that:
+          - openshift_sno_casval.resources | length == 1
+          - not (openshift_sno_casval.resources | first).spec.get('unschedulable', false)
+          - >-
+            (openshift_sno_casval.resources | first).status.conditions
+            | selectattr('type', 'equalto', 'Ready')
+            | selectattr('status', 'equalto', 'True') | list | length == 1
+        fail_msg: Acquire a Casval lease and wait for the node to become Ready.
+      when: molecule_storage_profile == 'casval'
+
+    - name: Persist a resource identity for this scenario lifecycle
+      ansible.builtin.set_fact:
+        openshift_sno_run_id: "{{ lookup('ansible.builtin.password', molecule_ephemeral_directory ~ '/consumer-run-id length=12 chars=ascii_lowercase,digits') }}"
+
+- name: Create the assisted-installer resources and discovery ISO
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    # The provisioner connects with this key, and the node accepts it.
+    - name: Generate the SSH key the node accepts
+      community.crypto.openssh_keypair:
+        path: "{{ openshift_sno_ssh_key }}"
+        type: ed25519
+      register: openshift_sno_keypair
+
+    - name: Create the cluster resources
+      ansible.builtin.include_role:
+        name: openshift_assisted_sno
+        tasks_from: infra
+      vars:
+        openshift_assisted_sno_name: "{{ openshift_sno_name }}"
+        openshift_assisted_sno_namespace: "{{ molecule_namespace }}"
+        openshift_assisted_sno_image_set: "{{ openshift_sno_image_set }}"
+        openshift_assisted_sno_pull_secret: "{{ openshift_sno_pull_secret_lookup }}"
+        openshift_assisted_sno_ssh_public_key: "{{ openshift_sno_keypair.public_key }}"
+
+    - name: Give the node's VM definition the discovery ISO URL
+      ansible.builtin.set_fact:
+        openshift_assisted_sno_iso_url: "{{ openshift_assisted_sno_iso_url }}"
+      delegate_to: "{{ groups['molecule'] | first }}"
+      delegate_facts: true
+      no_log: true
+
+- name: Boot the node from the discovery ISO
+  ansible.builtin.import_playbook: david_igou.molecule_provisioners.create
+
+- name: Install the cluster and save its kubeconfig
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Install the cluster
+      ansible.builtin.include_role:
+        name: openshift_assisted_sno
+        tasks_from: install
+      vars:
+        openshift_assisted_sno_name: "{{ openshift_sno_name }}"
+        openshift_assisted_sno_namespace: "{{ molecule_namespace }}"
+        openshift_assisted_sno_api_endpoint:
+          host: "{{ hostvars[groups['molecule'] | first].mp_kubevirt_endpoints.api.host }}"
+          port: "{{ hostvars[groups['molecule'] | first].mp_kubevirt_endpoints.api.port }}"
+        openshift_assisted_sno_kubeconfig_path: "{{ openshift_sno_kubeconfig }}"

@@ -1,0 +1,114 @@
+---
+argument_specs:
+  infra:
+    short_description: Create the assisted-installer resources and return the discovery ISO URL.
+    description:
+      - >-
+        Creates the pull-secret Secret, ClusterDeployment, AgentClusterInstall
+        and InfraEnv in the given namespace, waits for the discovery ISO and
+        sets the openshift_assisted_sno_iso_url fact. Boot a VM from that URL
+        next, then run the install entry point.
+      - >-
+        The ISO URL carries an image-service token. Treat it as a secret.
+    options: &common
+      openshift_assisted_sno_name:
+        type: str
+        required: true
+        description: Name of every resource the role creates, unique per run.
+      openshift_assisted_sno_namespace:
+        type: str
+        required: true
+        description: Namespace for the resources; the VM must run in it too.
+      openshift_assisted_sno_cluster_name:
+        type: str
+        default: sno
+        description: Cluster name; the API is api.<cluster_name>.<base_domain>.
+      openshift_assisted_sno_base_domain:
+        type: str
+        default: 10-0-2-2.nip.io
+        description: Base domain. Its names must resolve to the node's address inside the guest.
+      openshift_assisted_sno_image_set:
+        type: str
+        description: >-
+          Name of an existing ClusterImageSet, such as img4.22.22-x86-64-appsub.
+          MCE keeps these current. Required by infra.
+      openshift_assisted_sno_pull_secret:
+        type: str
+        no_log: true
+        description: Pull secret JSON (the .dockerconfigjson content). Required by infra.
+      openshift_assisted_sno_ssh_public_key:
+        type: str
+        description: Public key the node accepts for the core user. Required by infra.
+      openshift_assisted_sno_machine_network:
+        type: str
+        default: 10.0.2.0/24
+        description: Node subnet; KubeVirt's masquerade subnet by default.
+      openshift_assisted_sno_cluster_network:
+        type: str
+        default: 10.136.0.0/14
+        description: Pod network; must not overlap the hosting cluster's networks.
+      openshift_assisted_sno_cluster_network_host_prefix:
+        type: int
+        default: 23
+        description: Per-node pod subnet prefix length.
+      openshift_assisted_sno_service_network:
+        type: str
+        default: 172.31.0.0/16
+        description: Service network; must not overlap the hosting cluster's networks.
+      openshift_assisted_sno_ignored_host_validations:
+        type: list
+        elements: str
+        default:
+          - dns-wildcard-not-configured
+        description: Assisted-installer host validation IDs to ignore.
+      openshift_assisted_sno_iso_timeout:
+        type: int
+        default: 600
+        description: Seconds to wait for the discovery ISO.
+      openshift_assisted_sno_agent_timeout:
+        type: int
+        default: 1800
+        description: Seconds to wait for the booted node to register as an Agent.
+      openshift_assisted_sno_install_timeout:
+        type: int
+        default: 5400
+        description: Seconds to wait for the installation to complete.
+      openshift_assisted_sno_delete_timeout:
+        type: int
+        default: 600
+        description: Seconds to wait for each resource deletion.
+      openshift_assisted_sno_api_endpoint:
+        type: dict
+        description: >-
+          Address the controller reaches the node's port 6443 on, such as a
+          NodePort. Required by install.
+        options:
+          host:
+            type: str
+            required: true
+            description: Host name or IP address.
+          port:
+            type: int
+            required: true
+            description: TCP port.
+      openshift_assisted_sno_kubeconfig_path:
+        type: path
+        description: >-
+          Where install writes the admin kubeconfig, rewritten to use
+          openshift_assisted_sno_api_endpoint. Required by install.
+  install:
+    short_description: Approve the node, wait for the installation and write the admin kubeconfig.
+    description:
+      - >-
+        Approves the Agent that registers from the InfraEnv, waits for the
+        AgentClusterInstall to complete and writes the admin kubeconfig with its
+        server set to openshift_assisted_sno_api_endpoint. The certificate is
+        still checked against the cluster's API name through tls-server-name.
+    options: *common
+  destroy:
+    short_description: Delete the assisted-installer resources for one run.
+    description:
+      - >-
+        Deletes the ClusterDeployment, AgentClusterInstall, InfraEnv, the run's
+        Agents and Secrets. Leaves the VM to its owner. Safe to repeat.
+    options: *common

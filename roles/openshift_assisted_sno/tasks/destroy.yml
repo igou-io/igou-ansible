@@ -1,0 +1,38 @@
+---
+# Deleting the ClusterDeployment first lets hive and assisted-service
+# deregister the cluster; its admin Secrets are owned by it.
+- name: destroy | Delete the cluster resources
+  kubernetes.core.k8s:
+    state: absent
+    api_version: "{{ item.api_version }}"
+    kind: "{{ item.kind }}"
+    name: "{{ item.name }}"
+    namespace: "{{ openshift_assisted_sno_namespace }}"
+    wait: true
+    wait_timeout: "{{ openshift_assisted_sno_delete_timeout }}"
+  loop:
+    - api_version: hive.openshift.io/v1
+      kind: ClusterDeployment
+      name: "{{ openshift_assisted_sno_name }}"
+    - api_version: extensions.hive.openshift.io/v1beta1
+      kind: AgentClusterInstall
+      name: "{{ openshift_assisted_sno_name }}"
+    - api_version: agent-install.openshift.io/v1beta1
+      kind: InfraEnv
+      name: "{{ openshift_assisted_sno_name }}"
+    - api_version: v1
+      kind: Secret
+      name: "{{ openshift_assisted_sno_name }}-pull-secret"
+  loop_control:
+    label: "{{ item.kind }}/{{ item.name }}"
+
+- name: destroy | Delete the run's Agents
+  kubernetes.core.k8s:
+    state: absent
+    api_version: agent-install.openshift.io/v1beta1
+    kind: Agent
+    namespace: "{{ openshift_assisted_sno_namespace }}"
+    label_selectors:
+      - "{{ __openshift_assisted_sno_infraenv_label }}={{ openshift_assisted_sno_name }}"
+    wait: true
+    wait_timeout: "{{ openshift_assisted_sno_delete_timeout }}"

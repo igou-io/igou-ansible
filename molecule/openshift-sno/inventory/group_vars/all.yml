@@ -1,0 +1,82 @@
+---
+openshift_sno_name: sno-{{ molecule_consumer_run_id }}
+# MCE keeps ClusterImageSets current; match the hosting cluster's release.
+openshift_sno_image_set: img4.22.22-x86-64-appsub
+openshift_sno_pull_secret_lookup: "{{ lookup('community.general.onepassword', 'redhat_pullsecret', field='password', vault='lab_redhat') }}"
+openshift_sno_ssh_key: "{{ molecule_ephemeral_directory }}/identity_file"
+openshift_sno_kubeconfig: "{{ molecule_ephemeral_directory }}/kubeconfig"
+
+openshift_sno_fixture_namespace: molecule-fixture
+openshift_sno_fixture_host: hello.apps.sno.10-0-2-2.nip.io
+openshift_sno_fixture_marker: openshift-sno-fixture
+openshift_sno_fixture_image: registry.access.redhat.com/ubi9/httpd-24@sha256:f101418a8f817df2359b7a63076fb9dadf43f334ec7ffdc838d5e0a440544703
+
+# Assisted-installer minimums for a single-node cluster: 8 vCPU, 16 GiB,
+# 120 GB. The installer ISO is a CD-ROM behind an empty root disk, so the VM
+# boots the ISO until the installer has written the root disk.
+openshift_sno_vm_definition:
+  apiVersion: kubevirt.io/v1
+  kind: VirtualMachine
+  metadata:
+    name: sno
+  spec:
+    runStrategy: Always
+    dataVolumeTemplates:
+      - metadata:
+          name: root
+        spec:
+          source:
+            blank: {}
+          storage:
+            storageClassName: "{{ molecule_storage_class }}"
+            accessModes:
+              - ReadWriteOnce
+            resources:
+              requests:
+                storage: 120Gi
+      - metadata:
+          name: installer
+        spec:
+          source:
+            http:
+              # Set on this host by create.yml; carries an image-service token.
+              url: "{{ openshift_assisted_sno_iso_url | default('') }}"
+          storage:
+            storageClassName: "{{ molecule_storage_class }}"
+            accessModes:
+              - ReadWriteOnce
+            resources:
+              requests:
+                storage: 3Gi
+    template:
+      spec:
+        domain:
+          cpu:
+            cores: 8
+          memory:
+            guest: 24Gi
+          devices:
+            disks:
+              - name: root
+                bootOrder: 1
+                disk:
+                  bus: virtio
+              - name: installer
+                bootOrder: 2
+                cdrom:
+                  bus: sata
+            interfaces:
+              - name: default
+                masquerade: {}
+        networks:
+          - name: default
+            pod: {}
+        tolerations: "{{ molecule_placement.tolerations | default([]) }}"
+        affinity: "{{ molecule_placement.affinity }}"
+        volumes:
+          - name: root
+            dataVolume:
+              name: root
+          - name: installer
+            dataVolume:
+              name: installer
