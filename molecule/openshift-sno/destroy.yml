@@ -1,0 +1,17 @@
+---
+- name: Delete the node's VM, disks and Service
+  ansible.builtin.import_playbook: david_igou.molecule_provisioners.destroy
+
+- name: Delete the assisted-installer resources
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Delete this run's cluster resources
+      ansible.builtin.include_role:
+        name: openshift_assisted_sno
+        tasks_from: destroy
+      vars:
+        openshift_assisted_sno_name: "{{ openshift_sno_name }}"
+        openshift_assisted_sno_namespace: "{{ molecule_namespace }}"
+      when: molecule_consumer_run_id | length > 0

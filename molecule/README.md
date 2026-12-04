@@ -60,6 +60,7 @@ provisioner smoke test. Run expensive or credentialed scenarios explicitly.
 | `windows-image-build` | Build, generalize, clone, boot, and guest management connection. |
 | `grafana-kiosk` | Browser/kiosk deployment and dashboard navigation against a small HTTP fixture. |
 | `upsmonitor` | NUT packages and configuration, running exporters, and host metrics without attached UPSes. |
+| `openshift-sno` | A single-node OpenShift built from scratch through MCE's assisted installer on one pod-network VM (about an hour): cluster version settled, every cluster operator Available and not Degraded, one Ready control-plane node, and a route served through the published ingress NodePort. Needs `components/multicluster-engine` and its RBAC in igou-openshift. See `openshift-sno/README.md`. |
 | `armbian` | Two BIOS "boards" behind a RouterOS CHR and a Debian netboot server, built from zero with production `reimage.yaml` (NFS boot, bootstrap, local disk, `local_kernel` boot): a control plane with a real ZFS datastore, a worker, and k3s on both. Then both again: the worker reimaged as a cluster member, the control plane reimaged through the warm-reboot hook from a state the DKMS guard refuses, the pool imported with the cluster's state, and a kernel upgrade by the nightly update booted with the pool and both nodes back. See `armbian/README.md`. |
 
 No Molecule scenario enrolls Tailscale. The Kubernetes scenarios do not install GitOps or applications. The k3s and VPS

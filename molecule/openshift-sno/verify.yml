@@ -1,0 +1,87 @@
+---
+- name: Verify the cluster is installed, healthy and serving routes
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ openshift_sno_kubeconfig }}"
+  vars:
+    openshift_sno_ingress: "{{ hostvars[groups['molecule'] | first].mp_kubevirt_endpoints.ingress }}"
+  tasks:
+    - name: Read the cluster version
+      kubernetes.core.k8s_info:
+        api_version: config.openshift.io/v1
+        kind: ClusterVersion
+        name: version
+      register: openshift_sno_version
+
+    - name: Require an available, settled cluster version
+      vars:
+        openshift_sno_conditions: "{{ (openshift_sno_version.resources | first).status.conditions }}"
+      ansible.builtin.assert:
+        that:
+          - openshift_sno_conditions | selectattr('type', 'equalto', 'Available') | map(attribute='status') | first == 'True'
+          - openshift_sno_conditions | selectattr('type', 'equalto', 'Progressing') | map(attribute='status') | first == 'False'
+          - openshift_sno_conditions | selectattr('type', 'equalto', 'Failing') | map(attribute='status') | first == 'False'
+        fail_msg: The cluster version is not Available and settled.
+
+    - name: Read the cluster operators
+      kubernetes.core.k8s_info:
+        api_version: config.openshift.io/v1
+        kind: ClusterOperator
+      register: openshift_sno_operators
+
+    - name: Require every cluster operator to be available and not degraded
+      vars:
+        openshift_sno_unhealthy: >-
+          {%- set result = namespace(names=[]) -%}
+          {%- for operator in openshift_sno_operators.resources -%}
+          {%-   set conditions = operator.status.conditions | default([]) | items2dict(key_name='type', value_name='status') -%}
+          {%-   if conditions.get('Available') != 'True' or conditions.get('Degraded') == 'True' -%}
+          {%-     set result.names = result.names + [operator.metadata.name] -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ result.names }}
+      ansible.builtin.assert:
+        that:
+          - openshift_sno_operators.resources | length > 20
+          - openshift_sno_unhealthy | length == 0
+        fail_msg: "Unhealthy cluster operators: {{ openshift_sno_unhealthy | join(', ') }}"
+
+    - name: Read the node
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Node
+      register: openshift_sno_nodes
+
+    - name: Require one Ready control-plane node
+      ansible.builtin.assert:
+        that:
+          - openshift_sno_nodes.resources | length == 1
+          - "'node-role.kubernetes.io/control-plane' in (openshift_sno_nodes.resources | first).metadata.labels"
+          - >-
+            (openshift_sno_nodes.resources | first).status.conditions
+            | selectattr('type', 'equalto', 'Ready') | map(attribute='status') | first == 'True'
+        fail_msg: The cluster does not have exactly one Ready control-plane node.
+
+    # The router selects the route by Host header and ignores the port, so the
+    # published ingress NodePort serves the route's name. The router's
+    # certificate is the cluster's own, which the controller does not trust.
+    - name: Fetch the fixture through the cluster's ingress
+      ansible.builtin.uri:
+        url: "https://{{ openshift_sno_ingress.host }}:{{ openshift_sno_ingress.port }}/"
+        headers:
+          Host: "{{ openshift_sno_fixture_host }}"
+        validate_certs: false
+        return_content: true
+      register: openshift_sno_page
+      until: openshift_sno_page.status == 200
+      retries: 12
+      delay: 10
+
+    - name: Require the fixture page
+      ansible.builtin.assert:
+        that:
+          - openshift_sno_page.content | trim == openshift_sno_fixture_marker
+        fail_msg: The route did not serve the fixture page.

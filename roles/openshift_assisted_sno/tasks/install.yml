@@ -1,0 +1,99 @@
+---
+- name: install | Require the inputs the install step needs
+  ansible.builtin.assert:
+    that:
+      - openshift_assisted_sno_api_endpoint is defined
+      - openshift_assisted_sno_kubeconfig_path | default('') | length > 0
+    fail_msg: Set openshift_assisted_sno_api_endpoint and openshift_assisted_sno_kubeconfig_path.
+    quiet: true
+
+- name: install | Wait for the booted node to register
+  kubernetes.core.k8s_info:
+    api_version: agent-install.openshift.io/v1beta1
+    kind: Agent
+    namespace: "{{ openshift_assisted_sno_namespace }}"
+    label_selectors:
+      - "{{ __openshift_assisted_sno_infraenv_label }}={{ openshift_assisted_sno_name }}"
+  register: __openshift_assisted_sno_agents
+  until: __openshift_assisted_sno_agents.resources | length > 0
+  retries: "{{ (openshift_assisted_sno_agent_timeout / 15) | int }}"
+  delay: 15
+
+- name: install | Approve the node and set its host name
+  kubernetes.core.k8s:
+    state: patched
+    api_version: agent-install.openshift.io/v1beta1
+    kind: Agent
+    name: "{{ item.metadata.name }}"
+    namespace: "{{ openshift_assisted_sno_namespace }}"
+    definition:
+      spec:
+        approved: true
+        hostname: "{{ openshift_assisted_sno_cluster_name }}"
+  loop: "{{ __openshift_assisted_sno_agents.resources }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+
+- name: install | Wait for the installation to finish
+  kubernetes.core.k8s_info:
+    api_version: extensions.hive.openshift.io/v1beta1
+    kind: AgentClusterInstall
+    name: "{{ openshift_assisted_sno_name }}"
+    namespace: "{{ openshift_assisted_sno_namespace }}"
+  register: __openshift_assisted_sno_aci
+  until: >-
+    (__openshift_assisted_sno_aci.resources | first).status.conditions | default([])
+    | selectattr('type', 'in', ['Completed', 'Failed'])
+    | selectattr('status', 'equalto', 'True') | list | length > 0
+  retries: "{{ (openshift_assisted_sno_install_timeout / 30) | int }}"
+  delay: 30
+
+- name: install | Require a successful installation
+  vars:
+    __openshift_assisted_sno_conditions: "{{ (__openshift_assisted_sno_aci.resources | first).status.conditions }}"
+  ansible.builtin.assert:
+    that:
+      - >-
+        __openshift_assisted_sno_conditions | selectattr('type', 'equalto', 'Completed')
+        | selectattr('status', 'equalto', 'True') | list | length == 1
+    fail_msg: >-
+      Installation failed:
+      {{ __openshift_assisted_sno_conditions | selectattr('type', 'equalto', 'Failed') | map(attribute='message') | first | default('unknown') }}
+
+- name: install | Find the admin kubeconfig Secret
+  kubernetes.core.k8s_info:
+    api_version: hive.openshift.io/v1
+    kind: ClusterDeployment
+    name: "{{ openshift_assisted_sno_name }}"
+    namespace: "{{ openshift_assisted_sno_namespace }}"
+  register: __openshift_assisted_sno_cd
+
+- name: install | Read the admin kubeconfig
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    name: "{{ (__openshift_assisted_sno_cd.resources | first).spec.clusterMetadata.adminKubeconfigSecretRef.name }}"
+    namespace: "{{ openshift_assisted_sno_namespace }}"
+  register: __openshift_assisted_sno_kubeconfig_secret
+  no_log: true
+
+# The installer's kubeconfig names api.<cluster>.<domain>, which only
+# resolves inside the guest. Point it at the reachable endpoint and keep the
+# certificate check on the API name.
+- name: install | Write the admin kubeconfig for the reachable endpoint
+  vars:
+    __openshift_assisted_sno_kubeconfig: >-
+      {{ (__openshift_assisted_sno_kubeconfig_secret.resources | first).data.kubeconfig | b64decode | from_yaml }}
+    __openshift_assisted_sno_cluster_patch:
+      cluster:
+        server: "https://{{ openshift_assisted_sno_api_endpoint.host }}:{{ openshift_assisted_sno_api_endpoint.port }}"
+        tls-server-name: "api.{{ openshift_assisted_sno_cluster_name }}.{{ openshift_assisted_sno_base_domain }}"
+  ansible.builtin.copy:
+    content: >-
+      {{ __openshift_assisted_sno_kubeconfig
+         | combine({'clusters': __openshift_assisted_sno_kubeconfig.clusters
+                    | map('combine', __openshift_assisted_sno_cluster_patch, recursive=true) | list})
+         | to_nice_yaml }}
+    dest: "{{ openshift_assisted_sno_kubeconfig_path }}"
+    mode: "0600"
+  no_log: true

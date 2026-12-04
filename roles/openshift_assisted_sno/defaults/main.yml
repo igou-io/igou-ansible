@@ -1,0 +1,29 @@
+---
+# Cluster identity. With the defaults the API is api.sno.10-0-2-2.nip.io:
+# every KubeVirt masquerade guest sees itself at 10.0.2.2, and nip.io
+# resolves any name under that domain to it.
+openshift_assisted_sno_cluster_name: sno
+openshift_assisted_sno_base_domain: 10-0-2-2.nip.io
+
+# ManagedClusterSet the ClusterDeployment joins. The caller needs
+# `create managedclustersets/join` on it.
+openshift_assisted_sno_cluster_set: default
+
+# Networks. The machine network is KubeVirt's masquerade subnet. Cluster and
+# service networks must not overlap the hosting cluster's (10.128.0.0/14 and
+# 172.30.0.0/16 on ocp), or the guest cannot reach the outer DNS service.
+openshift_assisted_sno_machine_network: 10.0.2.0/24
+openshift_assisted_sno_cluster_network: 10.136.0.0/14
+openshift_assisted_sno_cluster_network_host_prefix: 23
+openshift_assisted_sno_service_network: 172.31.0.0/16
+
+# Host validations to ignore. nip.io answers every name, which the installer
+# reads as a wildcard record over the cluster domain.
+openshift_assisted_sno_ignored_host_validations:
+  - dns-wildcard-not-configured
+
+# Polling budgets in seconds.
+openshift_assisted_sno_iso_timeout: 600
+openshift_assisted_sno_agent_timeout: 1800
+openshift_assisted_sno_install_timeout: 5400
+openshift_assisted_sno_delete_timeout: 600
