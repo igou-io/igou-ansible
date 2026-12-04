@@ -36,3 +36,22 @@
       - "{{ __openshift_assisted_sno_infraenv_label }}={{ openshift_assisted_sno_name }}"
     wait: true
     wait_timeout: "{{ openshift_assisted_sno_delete_timeout }}"
+
+# Hive adds a trusted-CA ConfigMap to any namespace that has a
+# ClusterDeployment and never removes it. Remove it once no
+# ClusterDeployment is left; hive recreates it for the next one.
+- name: destroy | Find ClusterDeployments left in the namespace
+  kubernetes.core.k8s_info:
+    api_version: hive.openshift.io/v1
+    kind: ClusterDeployment
+    namespace: "{{ openshift_assisted_sno_namespace }}"
+  register: __openshift_assisted_sno_remaining
+
+- name: destroy | Delete hive's trusted-CA ConfigMap
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: ConfigMap
+    name: hive-trusted-cabundle
+    namespace: "{{ openshift_assisted_sno_namespace }}"
+  when: __openshift_assisted_sno_remaining.resources | length == 0

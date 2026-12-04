@@ -117,5 +117,7 @@ argument_specs:
     description:
       - >-
         Deletes the ClusterDeployment, AgentClusterInstall, InfraEnv, the run's
-        Agents and Secrets. Leaves the VM to its owner. Safe to repeat.
+        Agents and Secrets, and hive's hive-trusted-cabundle ConfigMap once no
+        ClusterDeployment is left in the namespace. Leaves the VM to its owner.
+        Safe to repeat.
     options: *common

@@ -29,7 +29,7 @@ role can own its lifecycle.
 |---|---|
 | `infra` | Creates the pull-secret Secret, ClusterDeployment, AgentClusterInstall and InfraEnv; sets `openshift_assisted_sno_iso_url` (contains a token) |
 | `install` | Approves the Agent, waits for the installation and writes the admin kubeconfig with its server set to `openshift_assisted_sno_api_endpoint` and `tls-server-name` set to the API name |
-| `destroy` | Deletes those resources and the run's Agents; safe to repeat |
+| `destroy` | Deletes those resources and the run's Agents, and hive's `hive-trusted-cabundle` ConfigMap once no ClusterDeployment is left in the namespace; safe to repeat |
 
 See `meta/argument_specs.yml` for every variable. The defaults:
 
