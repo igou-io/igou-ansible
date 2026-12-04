@@ -1,0 +1,12 @@
+---
+ansible:
+  playbooks:
+    # The node is a provisioner guest, but the cluster around it is built by
+    # assisted-installer resources before and after the VM exists.
+    create: create.yml
+    # The shared prepare waits for SSH with Python; the instance is an
+    # RHCOS node that the scenario reaches through its Kubernetes API.
+    prepare: prepare.yml
+    destroy: destroy.yml
+scenario:
+  name: openshift-sno

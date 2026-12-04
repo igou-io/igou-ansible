@@ -1,0 +1,102 @@
+---
+- name: Deploy a web fixture into the new cluster
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ openshift_sno_kubeconfig }}"
+  tasks:
+    - name: Create the fixture namespace
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ openshift_sno_fixture_namespace }}"
+
+    - name: Serve a known page
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: hello
+            namespace: "{{ openshift_sno_fixture_namespace }}"
+          data:
+            index.html: "{{ openshift_sno_fixture_marker }}\n"
+
+    - name: Run the web server
+      kubernetes.core.k8s:
+        state: present
+        wait: true
+        wait_condition:
+          type: Available
+          status: "True"
+        wait_timeout: 600
+        definition:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: hello
+            namespace: "{{ openshift_sno_fixture_namespace }}"
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: hello
+            template:
+              metadata:
+                labels:
+                  app: hello
+              spec:
+                containers:
+                  - name: httpd
+                    image: "{{ openshift_sno_fixture_image }}"
+                    ports:
+                      - containerPort: 8080
+                    volumeMounts:
+                      - name: page
+                        mountPath: /var/www/html
+                volumes:
+                  - name: page
+                    configMap:
+                      name: hello
+
+    - name: Expose the web server
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: hello
+            namespace: "{{ openshift_sno_fixture_namespace }}"
+          spec:
+            selector:
+              app: hello
+            ports:
+              - name: http
+                port: 8080
+                targetPort: 8080
+
+    - name: Route the web server through the cluster's ingress
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: route.openshift.io/v1
+          kind: Route
+          metadata:
+            name: hello
+            namespace: "{{ openshift_sno_fixture_namespace }}"
+          spec:
+            host: "{{ openshift_sno_fixture_host }}"
+            to:
+              kind: Service
+              name: hello
+            port:
+              targetPort: http
+            tls:
+              termination: edge
