@@ -203,9 +203,6 @@
                         jqPathExpressions:
                           - 'select(.metadata.labels."reconcile.external-secrets.io/managed" == "true") | .data'
                       kind: Secret
-                resourceCustomizations: |
-                  argoproj.io/Application:
-                    health.lua: |
                 resourceHealthChecks:
                   - group: argoproj.io
                     kind: Application
@@ -452,6 +449,9 @@
                             name: environment-variables
                       image: quay.io/raffaelespazzoli/raffa-envsub:1.1@sha256:826306cd869900efd22c7bd780899bbed4d34e3d3a899717f0d8ceb63f3ad21d
                       imagePullPolicy: Always
+                      # The operator writes an empty resources map back into
+                      # the sidecar; leaving it out makes every run a change.
+                      resources: {}
                       securityContext:
                         runAsNonRoot: true
                       volumeMounts:

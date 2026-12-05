@@ -71,7 +71,7 @@
       ansible.builtin.assert:
         that:
           - openshift_gitops_fixture_data['cluster-name'] == 'molecule-sno'
-          - openshift_gitops_fixture_data['cluster-base-domain'] == 'sno.10-0-2-2.nip.io'
+          - openshift_gitops_fixture_data['cluster-base-domain'] == 'sno.openshift.test'
         fail_msg: "The fixture was not rendered through the setenv plugin: {{ openshift_gitops_fixture_data }}"
 
     - name: Read the seeded Connect token
@@ -108,7 +108,7 @@
       ansible.builtin.uri:
         url: "https://{{ openshift_gitops_ingress.host }}:{{ openshift_gitops_ingress.port }}/"
         headers:
-          Host: openshift-gitops-server-openshift-gitops.apps.sno.10-0-2-2.nip.io
+          Host: openshift-gitops-server-openshift-gitops.apps.sno.openshift.test
         validate_certs: false
         return_content: true
       register: openshift_gitops_ui

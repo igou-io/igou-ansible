@@ -11,7 +11,7 @@ playbooks and inventory, unchanged. Expect about 45 minutes.
 |---|---|
 | create, prepare, destroy | `openshift-sno`'s playbooks: a single-node cluster from MCE's assisted installer on one pod-network VM, and its kubeconfig in the ephemeral directory |
 | converge | The bootstrap against the inventory host `molecule-sno` (`target_cluster` in `overrides.yml`), with that kubeconfig and dummy Connect seed values |
-| verify | The GitOps operator installs; Argo CD is Available; `root-applications`, `metallb-operator` and `fixture` are Synced and Healthy; the fixture ConfigMap holds `molecule-sno` and `sno.10-0-2-2.nip.io`; the seeded Secrets hold the dummy values; the Argo CD UI answers through the `ingress` NodePort |
+| verify | The GitOps operator installs; Argo CD is Available; `root-applications`, `metallb-operator` and `fixture` are Synced and Healthy; the fixture ConfigMap holds `molecule-sno` and `sno.openshift.test`; the seeded Secrets hold the dummy values; the Argo CD UI answers through the `ingress` NodePort |
 
 The root app syncs igou-openshift `clusters/molecule-sno` from `HEAD`, a test
 root with only secret-free apps:

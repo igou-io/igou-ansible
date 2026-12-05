@@ -7,7 +7,7 @@ openshift_sno_ssh_key: "{{ molecule_ephemeral_directory }}/identity_file"
 openshift_sno_kubeconfig: "{{ molecule_ephemeral_directory }}/kubeconfig"
 
 openshift_sno_fixture_namespace: molecule-fixture
-openshift_sno_fixture_host: hello.apps.sno.10-0-2-2.nip.io
+openshift_sno_fixture_host: hello.apps.sno.openshift.test
 openshift_sno_fixture_marker: openshift-sno-fixture
 openshift_sno_fixture_image: registry.access.redhat.com/ubi9/httpd-24@sha256:f101418a8f817df2359b7a63076fb9dadf43f334ec7ffdc838d5e0a440544703
 

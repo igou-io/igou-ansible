@@ -2,3 +2,6 @@
 minor_changes:
   - bootstrap_gitops - read the 1Password Connect seed values from the inventory variables ``bootstrap_gitops_connect_credentials_lookup`` and ``bootstrap_gitops_connect_token_lookup`` instead of looking them up in the playbook.
   - molecule - new ``openshift-gitops-bootstrap`` scenario that runs the OpenShift GitOps bootstrap on a fresh single-node cluster and verifies Argo CD syncs a test cluster root.
+bugfixes:
+  - openshift_assisted_sno - default the base domain to the non-resolving ``openshift.test`` instead of ``10-0-2-2.nip.io``. The installed node puts the cluster domain first in every pod's DNS search list, so nip.io's wildcard answers resolved external names such as ``github.com`` to the node itself. The installer's name-resolution validations are ignored instead of the wildcard one.
+  - bootstrap_gitops - set the setenv sidecar's empty ``resources`` map that the GitOps operator writes back, and drop the empty ``resourceCustomizations`` stub the ``v1beta1`` API discards, so a repeat run no longer reports the ArgoCD resource as changed.

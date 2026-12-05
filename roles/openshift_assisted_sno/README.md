@@ -20,8 +20,8 @@ role can own its lifecycle.
   ClusterDeployment.
 - A VM in that namespace with a masquerade pod-network interface, a blank root
   disk first in the boot order and the ISO as a CD-ROM. Masquerade gives the
-  node the fixed address `10.0.2.2`, which the default machine network and
-  `10-0-2-2.nip.io` base domain rely on.
+  node the fixed address `10.0.2.2`, which the default machine network relies
+  on.
 
 ## Entry points
 
@@ -36,15 +36,23 @@ See `meta/argument_specs.yml` for every variable. The defaults:
 | Variable | Default |
 |---|---|
 | `openshift_assisted_sno_cluster_name` | `sno` |
-| `openshift_assisted_sno_base_domain` | `10-0-2-2.nip.io` |
+| `openshift_assisted_sno_base_domain` | `openshift.test` |
 | `openshift_assisted_sno_machine_network` | `10.0.2.0/24` |
 | `openshift_assisted_sno_cluster_network` | `10.136.0.0/14` (host prefix 23) |
 | `openshift_assisted_sno_service_network` | `172.31.0.0/16` |
-| `openshift_assisted_sno_ignored_host_validations` | `dns-wildcard-not-configured` |
+| `openshift_assisted_sno_ignored_host_validations` | `api-domain-name-resolved-correctly`, `api-int-domain-name-resolved-correctly`, `apps-domain-name-resolved-correctly` |
 
 The cluster and service networks avoid ocp's own `10.128.0.0/14` and
-`172.30.0.0/16`, so the guest can still reach the hub's DNS. nip.io answers
-every name, which the installer would otherwise reject as a wildcard record.
+`172.30.0.0/16`, so the guest can still reach the hub's DNS.
+
+Nothing outside the cluster resolves its names: callers reach the API and
+ingress through published ports, with `tls-server-name` or a `Host` header.
+Inside, the node's dnsmasq answers `api`, `api-int` and `*.apps` and puts the
+cluster domain first in every pod's DNS search list. A base domain that
+resolves other names breaks pods' external lookups: with nip.io, `github.com`
+became `github.com.sno.10-0-2-2.nip.io`, the node's own address. The default
+`.test` domain never resolves, so the installer's name-resolution validations,
+run from the discovery ISO, are ignored instead.
 
 ## Example
 
