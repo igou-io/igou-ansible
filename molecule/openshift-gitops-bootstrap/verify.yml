@@ -1,0 +1,123 @@
+---
+- name: Verify the cluster runs Argo CD from the test root
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ openshift_sno_kubeconfig }}"
+  vars:
+    openshift_gitops_ingress: "{{ hostvars[groups['molecule'] | first].mp_kubevirt_endpoints.ingress }}"
+    openshift_gitops_apps:
+      - root-applications
+      - metallb-operator
+      - fixture
+  tasks:
+    - name: Wait for the operator to install
+      kubernetes.core.k8s_info:
+        api_version: operators.coreos.com/v1alpha1
+        kind: ClusterServiceVersion
+        namespace: openshift-gitops-operator
+      register: openshift_gitops_csvs
+      until: >-
+        openshift_gitops_csvs.resources
+        | selectattr('metadata.name', 'match', 'openshift-gitops-operator')
+        | selectattr('status.phase', 'defined')
+        | selectattr('status.phase', 'equalto', 'Succeeded')
+        | list | length == 1
+      retries: 30
+      delay: 10
+
+    - name: Wait for Argo CD to be available
+      kubernetes.core.k8s_info:
+        api_version: argoproj.io/v1beta1
+        kind: ArgoCD
+        name: openshift-gitops
+        namespace: openshift-gitops
+      register: openshift_gitops_argocd
+      until: (openshift_gitops_argocd.resources | first).status.phase | default('') == 'Available'
+      retries: 30
+      delay: 10
+
+    # The root app and metallb-operator are only Healthy through the
+    # bootstrap's Application and Subscription health checks.
+    - name: Wait for the test root's applications to be synced and healthy
+      kubernetes.core.k8s_info:
+        api_version: argoproj.io/v1alpha1
+        kind: Application
+        namespace: openshift-gitops
+      register: openshift_gitops_applications
+      until: >-
+        openshift_gitops_applications.resources
+        | selectattr('metadata.name', 'in', openshift_gitops_apps)
+        | selectattr('status.sync.status', 'defined')
+        | selectattr('status.sync.status', 'equalto', 'Synced')
+        | selectattr('status.health.status', 'equalto', 'Healthy')
+        | list | length == openshift_gitops_apps | length
+      retries: 60
+      delay: 15
+
+    - name: Read the fixture's substituted values
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: ConfigMap
+        name: environment
+        namespace: gitops-fixture
+      register: openshift_gitops_fixture
+
+    - name: Require the setenv plugin to substitute the cluster's values
+      vars:
+        openshift_gitops_fixture_data: "{{ (openshift_gitops_fixture.resources | first).data }}"
+      ansible.builtin.assert:
+        that:
+          - openshift_gitops_fixture_data['cluster-name'] == 'molecule-sno'
+          - openshift_gitops_fixture_data['cluster-base-domain'] == 'sno.10-0-2-2.nip.io'
+        fail_msg: "The fixture was not rendered through the setenv plugin: {{ openshift_gitops_fixture_data }}"
+
+    - name: Read the seeded Connect token
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        name: onepassword-connect-token
+        namespace: external-secrets-operator
+      register: openshift_gitops_token
+      no_log: true
+
+    - name: Read the seeded Connect credentials
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        name: op-credentials
+        namespace: onepassword-connect
+      register: openshift_gitops_credentials
+      no_log: true
+
+    - name: Require the inventory's Connect seed values
+      ansible.builtin.assert:
+        that:
+          - (openshift_gitops_token.resources | first).data.token | b64decode == 'molecule-dummy-connect-token'
+          - >-
+            (openshift_gitops_credentials.resources | first).data['1password-credentials.json'] | b64decode
+            == 'molecule-dummy-connect-credentials'
+        fail_msg: The Connect seed Secrets do not hold the inventory's values.
+
+    # The router selects the route by Host header, so the published ingress
+    # NodePort serves the Argo CD server route with the cluster's own
+    # certificate.
+    - name: Fetch the Argo CD UI through the cluster's ingress
+      ansible.builtin.uri:
+        url: "https://{{ openshift_gitops_ingress.host }}:{{ openshift_gitops_ingress.port }}/"
+        headers:
+          Host: openshift-gitops-server-openshift-gitops.apps.sno.10-0-2-2.nip.io
+        validate_certs: false
+        return_content: true
+      register: openshift_gitops_ui
+      until: openshift_gitops_ui.status == 200
+      retries: 12
+      delay: 10
+
+    - name: Require the Argo CD UI
+      ansible.builtin.assert:
+        that:
+          - "'Argo CD' in openshift_gitops_ui.content"
+        fail_msg: The Argo CD server route did not serve the UI.

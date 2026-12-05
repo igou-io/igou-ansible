@@ -1,0 +1,4 @@
+---
+minor_changes:
+  - bootstrap_gitops - read the 1Password Connect seed values from the inventory variables ``bootstrap_gitops_connect_credentials_lookup`` and ``bootstrap_gitops_connect_token_lookup`` instead of looking them up in the playbook.
+  - molecule - new ``openshift-gitops-bootstrap`` scenario that runs the OpenShift GitOps bootstrap on a fresh single-node cluster and verifies Argo CD syncs a test cluster root.

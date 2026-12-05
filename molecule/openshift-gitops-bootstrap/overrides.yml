@@ -1,0 +1,4 @@
+---
+# The bootstrap play's hosts pattern, Argo CD root path
+# (igou-openshift clusters/molecule-sno) and CLUSTER_NAME.
+target_cluster: molecule-sno
