@@ -3,7 +3,7 @@ mp_kubevirt_wait_timeout: 600
 molecule_profile_overrides:
   boot_source:
     type: container_disk
-    image: quay.io/containerdisks/debian:13@sha256:c5311770c8f1a4c43d7858369df3d8f6403e89cccde876d32aa94ede22dced75
+    image: quay.io/containerdisks/debian:13@sha256:8775ef5d4e39a6d75a2b8f9b87cd81c645c4fdb6f90703ee26cc492f7084128f
   ssh_user: debian
   cpu:
     cores: 2
