@@ -70,9 +70,9 @@ dependencies:
       - name: ansible.utils
         version: "6.1.1"
       - name: community.routeros
-        version: "3.23.0"
+        version: "3.24.0"
       - name: community.crypto
-        version: "3.5.1"
+        version: "3.6.0"
       - name: community.general
         version: "14.0.1"
       - name: redhat.satellite
