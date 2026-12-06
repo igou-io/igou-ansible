@@ -44,7 +44,7 @@ collections:
     type: git
     version: fix-user-update
   - name: community.docker
-    version: 5.4.0
+    version: 5.4.1
   - name: ansible.netcommon
     version: 8.8.0
   - name: community.routeros
