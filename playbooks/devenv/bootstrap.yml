@@ -137,7 +137,7 @@
     # ------------------------------------------------------------------
     # One-shot Docker data-root migration (igou-inventory#373). Only runs
     # when a daemon is already up with a root dir other than
-    # docker_data_root: stop the devcontainer unit (its ExecStop removes
+    # docker_data_root: stop the devcontainer unit (its ExecStop stops
     # the container, and the unit is started again at the end of this play),
     # stop the daemon, copy the store, and park the old tree as
     # /var/lib/docker.migrated. The docker role then renders daemon.json
@@ -668,12 +668,14 @@
       # the igou user (docker group): ExecStart is the idempotent
       # `devcontainer up` (on a warm container it reuses it and reruns
       # post-start — ssh-agent, dbus/libvirt, code-server — the CLI's own
-      # boot-recovery path). ExecStop mirrors the repo's `make down`: it
-      # removes the container by its devcontainer local_folder label. Restart=
-      # is not valid for oneshot, but `systemctl restart igou-devenv` is
-      # stop+start — ExecStop (down) then ExecStart (up) — so it cleanly
-      # brings the container down and back up (and `systemctl stop` now
-      # actually stops it, instead of leaving it running).
+      # boot-recovery path). ExecStop only STOPS the container (by its
+      # devcontainer local_folder label); it must not remove it. Removing it
+      # on every shutdown turned each boot into a full recreate from the
+      # derived config, which goes stale between bootstrap runs: on
+      # 2026-12-07 a reboot of vscode failed on a dropped ~/.config/ghapp
+      # mount source. Recreation belongs to the launch task above (new image
+      # pin). Restart= is not valid for oneshot, but `systemctl restart
+      # igou-devenv` is stop+start, so it still reruns post-start.
       become: true
       ansible.builtin.copy:
         dest: /etc/systemd/system/igou-devenv.service
@@ -709,10 +711,11 @@
           # Live-verified on devenv-vlan9: the direct path fails 203, the
           # wrapped one starts clean.
           ExecStart=/usr/bin/bash -c 'exec {{ ansible_user_dir }}/.local/bin/devcontainer up --workspace-folder {{ ansible_user_dir }}/igou-devenv --override-config {{ ansible_user_dir }}/.local/share/igou-devenv/devcontainer-release.json --update-remote-user-uid-default off'
-          # Down = remove the container by its devcontainer local_folder label
-          # (mirrors `make down`). Same /usr/bin/bash -c wrap as ExecStart so
-          # the SELinux init_t->shell transition applies.
-          ExecStop=/usr/bin/bash -c 'cid=$(docker ps -aq --filter "label=devcontainer.local_folder={{ ansible_user_dir }}/igou-devenv"); if [ -n "$cid" ]; then docker rm -f $cid; fi'
+          # Stop (not remove) the container by its devcontainer local_folder
+          # label, so the next boot restarts it instead of recreating it.
+          # Same /usr/bin/bash -c wrap as ExecStart so the SELinux
+          # init_t->shell transition applies.
+          ExecStop=/usr/bin/bash -c 'cid=$(docker ps -q --filter "label=devcontainer.local_folder={{ ansible_user_dir }}/igou-devenv"); if [ -n "$cid" ]; then docker stop $cid; fi'
           TimeoutStartSec=900
 
           [Install]
