@@ -1,9 +1,12 @@
 ---
-# Cluster identity. With the defaults the API is api.sno.10-0-2-2.nip.io:
-# every KubeVirt masquerade guest sees itself at 10.0.2.2, and nip.io
-# resolves any name under that domain to it.
+# Cluster identity. With the defaults the API is api.sno.openshift.test.
+# The node's own dnsmasq answers api, api-int and *.apps inside the cluster,
+# and puts the cluster domain first in every pod's search list, so the base
+# domain must not resolve anything else: a wildcard domain such as nip.io
+# turns github.com into github.com.<cluster domain> and the node's address.
+# .test is reserved and never resolves (RFC 6761).
 openshift_assisted_sno_cluster_name: sno
-openshift_assisted_sno_base_domain: 10-0-2-2.nip.io
+openshift_assisted_sno_base_domain: openshift.test
 
 # ManagedClusterSet the ClusterDeployment joins. The caller needs
 # `create managedclustersets/join` on it.
@@ -17,10 +20,12 @@ openshift_assisted_sno_cluster_network: 10.136.0.0/14
 openshift_assisted_sno_cluster_network_host_prefix: 23
 openshift_assisted_sno_service_network: 172.31.0.0/16
 
-# Host validations to ignore. nip.io answers every name, which the installer
-# reads as a wildcard record over the cluster domain.
+# Host validations to ignore. The discovery ISO cannot resolve the cluster's
+# names, which only the installed node's dnsmasq answers.
 openshift_assisted_sno_ignored_host_validations:
-  - dns-wildcard-not-configured
+  - api-domain-name-resolved-correctly
+  - api-int-domain-name-resolved-correctly
+  - apps-domain-name-resolved-correctly
 
 # Polling budgets in seconds.
 openshift_assisted_sno_iso_timeout: 600

@@ -1,0 +1,17 @@
+---
+ansible:
+  executor:
+    args:
+      ansible_playbook:
+        - --inventory=${MOLECULE_PROJECT_DIRECTORY}/molecule/shared/inventory/
+        # The cluster is the openshift-sno scenario's, unchanged.
+        - --inventory=../openshift-sno/inventory/
+        - --inventory=inventory/
+        - --inventory=${MOLECULE_EPHEMERAL_DIRECTORY}/inventory/
+        - --extra-vars=@${MOLECULE_SCENARIO_DIRECTORY}/overrides.yml
+  playbooks:
+    create: ../openshift-sno/create.yml
+    prepare: ../openshift-sno/prepare.yml
+    destroy: ../openshift-sno/destroy.yml
+scenario:
+  name: openshift-gitops-bootstrap
