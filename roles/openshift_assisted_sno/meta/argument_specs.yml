@@ -25,8 +25,8 @@ argument_specs:
         description: Cluster name; the API is api.<cluster_name>.<base_domain>.
       openshift_assisted_sno_base_domain:
         type: str
-        default: 10-0-2-2.nip.io
-        description: Base domain. Its names must resolve to the node's address inside the guest.
+        default: openshift.test
+        description: Base domain. It must not resolve names outside the cluster's own, since it leads every pod's DNS search list.
       openshift_assisted_sno_cluster_set:
         type: str
         default: default
@@ -66,7 +66,9 @@ argument_specs:
         type: list
         elements: str
         default:
-          - dns-wildcard-not-configured
+          - api-domain-name-resolved-correctly
+          - api-int-domain-name-resolved-correctly
+          - apps-domain-name-resolved-correctly
         description: Assisted-installer host validation IDs to ignore.
       openshift_assisted_sno_iso_timeout:
         type: int

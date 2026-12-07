@@ -15,10 +15,11 @@ installer. Expect about an hour for `create`.
 | destroy | The provisioner's `destroy` (VM, disks, Service), then the role's `destroy` (cluster resources, Agents, pull secret) |
 
 The guest uses KubeVirt masquerade, so the node is always `10.0.2.2` and
-the cluster is `api.sno.10-0-2-2.nip.io`, the same for every run.
+the cluster is `api.sno.openshift.test`, the same for every run.
 Runs are kept apart by the `sno-<run id>` resource names, so they can run in
-parallel. The `dns-wildcard-not-configured` validation is ignored because nip.io
-answers every name.
+parallel. Only the node's dnsmasq resolves the `.test` names, so the installer's
+name-resolution validations are ignored; checks reach the API and ingress
+through their NodePorts.
 
 The host reaches SSH as `core` with the run's `identity_file` through its
 management NodePort, for debugging. The scenario's own checks go through the
