@@ -62,7 +62,7 @@ jobs:
       - name: Log in to quay.io
         if: inputs.PUBLISH
         id: registry-quay
-        uses: redhat-actions/podman-login@50c2d9a331bb67c8fdab99b86455fad05e2e3252 # v2
+        uses: redhat-actions/podman-login@7719287bc958425c28c9137c5c95a2c13dae854b # v2
         with:
           registry: quay.io
           username: ${{ secrets.QUAY_USERNAME }}
@@ -83,7 +83,7 @@ jobs:
       - name: Push To quay.io
         if: inputs.PUBLISH
         id: push-to-quay
-        uses: redhat-actions/push-to-registry@94ade333c38ecc0e60e94785125d9a52ca423b37 # v3
+        uses: redhat-actions/push-to-registry@8574edeb4472e7345a0730cd12948183718000d3 # v3
         with:
           image: ${{ inputs.EE_FOLDER_NAME }}
           tags: |
