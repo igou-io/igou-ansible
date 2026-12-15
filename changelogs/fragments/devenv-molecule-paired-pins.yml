@@ -1,0 +1,3 @@
+---
+bugfixes:
+  - Renovate - Restored paired devenv release tracking for the devenv Molecule scenario; the release tag, its commit (the image revision label) and the image now update together, and the scenario pins move to v2026.12.15.

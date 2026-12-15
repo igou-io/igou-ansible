@@ -120,6 +120,29 @@ const checksums = parseSingleYaml(kioskContent)[0].vars._kiosk_gk_checksums[kios
 assert.ok(checksums, 'A grafana-kiosk update must include reviewed checksums for its new version');
 for (const arch of ['amd64', 'arm64', 'armv7']) assert.match(checksums[arch] ?? '', /^[a-f0-9]{64}$/, `Missing grafana-kiosk ${arch} checksum`);
 
+const devenvFile = 'molecule/devenv/inventory/group_vars/devenv.yml';
+const devenvContent = await read(devenvFile);
+const devenvVars = parseSingleYaml(devenvContent);
+const devenv = extract(devenvContent, devenvFile);
+const devenvGit = devenv.find((dep) => dep.depName === 'igou-io/igou-devenv');
+const devenvImage = devenv.find((dep) => dep.depName === 'ghcr.io/igou-io/igou-devenv');
+assert.ok(devenvGit && devenvImage, 'The devenv release tag, commit and image must all extract');
+assert.equal(devenvGit.datasource, 'github-tags');
+assert.equal(devenvGit.currentValue, devenvVars.devenv_repo_version);
+assert.equal(devenvGit.currentDigest, devenvVars.devenv_expected_image_revision);
+assert.equal(devenvGit.currentValue.replace(/^v/, ''), devenvImage.currentValue, 'The devenv git and image releases must agree');
+for (const dep of [devenvGit, devenvImage]) {
+  const policy = await route(dep);
+  assert.equal(policy.groupName, 'devenv bootstrap release', `${dep.depName} must share the devenv release group`);
+  assert.equal(policy.automerge, false);
+  assert.equal(policy.minimumReleaseAge, null);
+}
+const newRevision = 'b'.repeat(40);
+const updatedDevenv = parseSingleYaml(await doAutoReplace({ ...devenvGit, manager: 'regex', newValue: 'v2099.01.01-1', newDigest: newRevision }, devenvContent, false));
+assert.equal(updatedDevenv.devenv_repo_version, 'v2099.01.01-1');
+assert.equal(updatedDevenv.devenv_expected_image_revision, newRevision, 'The tag commit must move with the tag');
+assert.equal(updatedDevenv.devenv_image, devenvVars.devenv_image);
+
 const images = [
   ['ansible-navigator.yml', 'quay.io/igou/igou-awx-ee', 1],
   ['playbooks/aap/ansible-navigator.yml', 'quay.apps.ocp.igou.systems/igou-io/igou-aap-ee-rhel9', 1],
@@ -157,4 +180,4 @@ for (const quote of ['', '"', "'"]) {
 assert.equal(extractRegex('image: "{{ image }}"\nimage: $(params.BUILDER_IMAGE)\n', 'ansible-navigator.yml', imageManager), null);
 assert.equal(extract('image: quay.io/team/test:1.2.3\n', 'unrelated.yml').length, 0);
 
-console.log(`Renovate coverage passed: ${galaxy.length} shared requirements, AWX/RHEL dependency contracts, Git collection lookup/replacement, ${tools.length} tool pins, ${images.length} image locations, Fedora Cloud release updates, quoted/embedded image updates and kiosk checksums.`);
+console.log(`Renovate coverage passed: ${galaxy.length} shared requirements, AWX/RHEL dependency contracts, Git collection lookup/replacement, ${tools.length} tool pins, ${images.length} image locations, Fedora Cloud release updates, quoted/embedded image updates, kiosk checksums and paired devenv releases.`);

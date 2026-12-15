@@ -4,9 +4,11 @@ devenv_full_toolset: false
 devenv_tailscale_enabled: false
 docker_data_root: /home/docker-data
 docker_prune_on_calendar: "Sun *-*-* 05:00:00"
-devenv_repo_version: v2026.11.30
+# Renovate moves these three together (devenv bootstrap release group): the
+# git tag, its commit (the image's org.opencontainers.image.revision) and the image.
+devenv_repo_version: v2026.12.15
+devenv_expected_image_revision: 2d37efda01b9b9103722b34ce4ddcf1fb6c95727
 devenv_image: ghcr.io/igou-io/igou-devenv:2026.12.15@sha256:dc8543d11426a166a4511aa420c9dd0ed62906bedf334e5511d4207b9751ecdd
-devenv_expected_image_revision: aba5b71acda5853cde595efcf3a72caf661249e5
 devenv_backup_destination: file
 devenv_restore_source: file
 devenv_archive_file: "{{ molecule_ephemeral_directory }}/devenv-agent-state.tar.gz"
