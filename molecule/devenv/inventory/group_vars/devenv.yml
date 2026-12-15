@@ -5,7 +5,7 @@ devenv_tailscale_enabled: false
 docker_data_root: /home/docker-data
 docker_prune_on_calendar: "Sun *-*-* 05:00:00"
 devenv_repo_version: v2026.11.30
-devenv_image: ghcr.io/igou-io/igou-devenv:2026.11.30@sha256:8366a90d6dc00be9239757ebc6500ca884253b1f8d31e8dc35f4fa588d8f510a
+devenv_image: ghcr.io/igou-io/igou-devenv:2026.12.15@sha256:dc8543d11426a166a4511aa420c9dd0ed62906bedf334e5511d4207b9751ecdd
 devenv_expected_image_revision: aba5b71acda5853cde595efcf3a72caf661249e5
 devenv_backup_destination: file
 devenv_restore_source: file
