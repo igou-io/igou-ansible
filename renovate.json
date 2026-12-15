@@ -177,6 +177,16 @@
       "automerge": false
     },
     {
+      "description": "The devenv Molecule release tag, its commit (the image revision label) and the image must advance together. First-party releases: exempt from the age gate so the dated tag cannot lag the ghcr image.",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["molecule/devenv/inventory/group_vars/devenv.yml"],
+      "matchPackageNames": ["igou-io/igou-devenv", "ghcr.io/igou-io/igou-devenv"],
+      "groupName": "devenv bootstrap release",
+      "minimumReleaseAge": null,
+      "versioning": "regex:^v?(?<major>\\d{4})\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-(?<build>\\d+))?$",
+      "automerge": false
+    },
+    {
       "description": "Automerge enabled prerelease updates without CI, release-age or schedule gates",
       "matchBaseBranches": [
         "prerelease"
@@ -279,6 +289,16 @@
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v(?<version>.*)$",
       "versioningTemplate": "semver"
+    },
+    {
+      "description": "Track the devenv Molecule release tag and its commit together; the commit is the tag's github-tags digest",
+      "customType": "regex",
+      "managerFilePatterns": ["/^molecule/devenv/inventory/group_vars/devenv\\.yml$/"],
+      "matchStrings": ["devenv_repo_version:[ \\t]*(?<currentValue>v\\d{4}\\.\\d+\\.\\d+(?:-\\d+)?)\\ndevenv_expected_image_revision:[ \\t]*(?<currentDigest>[a-f0-9]{40})"],
+      "depNameTemplate": "igou-io/igou-devenv",
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "regex:^v?(?<major>\\d{4})\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-(?<build>\\d+))?$",
+      "autoReplaceStringTemplate": "devenv_repo_version: {{{newValue}}}\ndevenv_expected_image_revision: {{#if newDigest}}{{{newDigest}}}{{else}}{{{currentDigest}}}{{/if}}"
     },
     {
       "description": "Track qualified navigator and Molecule image references, including embedded Kubernetes YAML",
