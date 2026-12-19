@@ -5,6 +5,10 @@ nut_upsmon_password_lookup: molecule-only-upsmon
 nut_monitor_password_lookup: molecule-only-monitor
 nut_software_only: true
 nut_upses: []
+ups_sequencer:
+  ups: molecule-ups
+  storage_clients:
+    - 192.0.2.10
 molecule_profile_overrides:
   application_ports:
     - name: nut-metrics

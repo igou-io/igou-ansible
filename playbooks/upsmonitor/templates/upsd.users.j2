@@ -3,6 +3,11 @@
 [upsmon]
     password = {{ _nut_upsmon_password }}
     upsmon primary
+{% if ups_sequencer is defined %}
+    # ups-sequencer (setup-sequencer.yml) power-cycles the UPS at the end
+    # of its shutdown sequence.
+    instcmds = shutdown.return
+{% endif %}
 
 # Remote upsmon netclients (TrueNAS, OpenShift nodes, ...) - secondary:
 # read state + honor FSD, no control. Also usable by read-only tooling.
