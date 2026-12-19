@@ -1,0 +1,18 @@
+{{ ansible_managed | comment }}
+[Unit]
+Description=UPS shutdown sequencer for {{ ups_sequencer.ups }}
+After=nut-server.service network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/nut/ups-sequencer.env
+ExecStart=/usr/local/sbin/ups-sequencer
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

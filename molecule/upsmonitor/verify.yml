@@ -25,6 +25,27 @@
           - item.stat.isreg | default(false)
           - item.stat.mode == '0640'
       loop: "{{ molecule_nut_config.results }}"
+    - name: Check the sequencer configuration
+      ansible.builtin.stat:
+        path: /etc/nut/ups-sequencer.env
+      register: molecule_sequencer_env
+    - name: Require a root-only sequencer configuration
+      ansible.builtin.assert:
+        that:
+          - molecule_sequencer_env.stat.mode == '0600'
+    - name: Read the sequencer log
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --unit=ups-sequencer.service
+          - --boot
+          - --no-pager
+      register: molecule_sequencer_log
+      changed_when: false
+    - name: Require the sequencer to be armed in dry-run mode
+      ansible.builtin.assert:
+        that:
+          - "'armed: commit after 15s on battery (DRY_RUN=true)' in molecule_sequencer_log.stdout"
     - name: Require exporter services to be running
       ansible.builtin.command:
         argv:
@@ -34,6 +55,7 @@
       loop:
         - nut_exporter.service
         - node_exporter.service
+        - ups-sequencer.service
       changed_when: false
     - name: Require the exporter listener
       ansible.builtin.wait_for:

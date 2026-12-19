@@ -1,0 +1,137 @@
+#!/bin/bash
+# ups-sequencer: shut the rack down in dependency order when one UPS stays
+# on battery, then power-cycle that UPS so every host boots again.
+#
+#   1. Commit after COMMIT_DELAY seconds on battery. From here on the
+#      sequence runs to the end even if mains returns: some hosts have
+#      already powered off and only a UPS power cycle brings them back.
+#   2. Wait until every compute client (any upsmon login other than
+#      localhost and STORAGE_CLIENTS) has logged out, up to COMPUTE_DEADLINE.
+#   3. Set FSD on the UPS, so storage (and any compute client still up)
+#      shuts down. Skipped if FSD is already set.
+#   4. Wait until the storage clients have logged out (STORAGE_DEADLINE),
+#      then STORAGE_GRACE seconds for their poweroff to finish.
+#   5. Send shutdown.return: the UPS cuts its output after its offdelay and
+#      restores it once mains is back (or after its ondelay, if it is back).
+#   6. Run CLEAR_FSD_CMD (restart upsd), so hosts do not see FSD and shut
+#      down again when they boot.
+#
+# Talks to upsd over its TCP protocol, so the password never appears on a
+# command line. DRY_RUN=true logs steps 3, 5 and 6 instead of doing them.
+set -uo pipefail
+
+: "${UPS:?UPS is required, e.g. cyberpower1500}"
+: "${NUT_USER:?NUT_USER is required}"
+: "${NUT_PASSWORD:?NUT_PASSWORD is required}"
+NUT_HOST=${NUT_HOST:-localhost}
+NUT_PORT=${NUT_PORT:-3493}
+COMMIT_DELAY=${COMMIT_DELAY:-15}
+COMPUTE_DEADLINE=${COMPUTE_DEADLINE:-180}
+STORAGE_CLIENTS=${STORAGE_CLIENTS:-}
+STORAGE_DEADLINE=${STORAGE_DEADLINE:-300}
+STORAGE_GRACE=${STORAGE_GRACE:-150}
+CLEAR_FSD_CMD=${CLEAR_FSD_CMD:-systemctl restart nut-server.service}
+POLL=${POLL:-2}
+DRY_RUN=${DRY_RUN:-false}
+
+log() { echo "ups-sequencer[$UPS]: $*"; }
+
+status() { upsc "$UPS@$NUT_HOST:$NUT_PORT" ups.status 2>/dev/null; }
+
+# upsmon logins (client IPs) on the UPS, one per line.
+clients() { upsc -c "$UPS@$NUT_HOST:$NUT_PORT" 2>/dev/null; }
+
+storage_clients() {
+  local ip
+  for ip in $(clients); do
+    [[ " $STORAGE_CLIENTS " == *" $ip "* ]] && echo "$ip"
+  done
+}
+
+compute_clients() {
+  local ip
+  for ip in $(clients); do
+    [[ " 127.0.0.1 ::1 $STORAGE_CLIENTS " == *" $ip "* ]] || echo "$ip"
+  done
+}
+
+# wait_gone LABEL DEADLINE FUNC: wait until FUNC prints nothing.
+wait_gone() {
+  local label=$1 deadline=$2 func=$3 start=$SECONDS left
+  while left=$($func) && [[ -n $left ]]; do
+    if ((SECONDS - start >= deadline)); then
+      log "$label still logged in after ${deadline}s: ${left//$'\n'/ }; continuing"
+      return
+    fi
+    sleep "$POLL"
+  done
+  log "$label logged out after $((SECONDS - start))s"
+}
+
+# nut_session CMD...: log in to upsd, send CMDs, log out. Fails on any ERR.
+nut_session() {
+  local reply rc=0
+  if [[ $DRY_RUN == true ]]; then
+    log "DRY_RUN: would send: $*"
+    return 0
+  fi
+  exec 3<>"/dev/tcp/$NUT_HOST/$NUT_PORT" || return 1
+  printf '%s\n' "USERNAME $NUT_USER" "PASSWORD $NUT_PASSWORD" "$@" LOGOUT >&3
+  while read -r -t 10 reply <&3; do
+    log "upsd: ${reply%$'\r'}"
+    [[ $reply == ERR* ]] && rc=1
+  done
+  exec 3>&-
+  return $rc
+}
+
+sequence() {
+  log "on battery for ${COMMIT_DELAY}s: committed to shutdown sequence"
+  wait_gone "compute clients" "$COMPUTE_DEADLINE" compute_clients
+
+  if [[ $(status) == *FSD* ]]; then
+    log "FSD already set"
+  else
+    log "setting FSD"
+    nut_session "LOGIN $UPS" "PRIMARY $UPS" "FSD $UPS" || log "FSD failed"
+  fi
+
+  wait_gone "storage clients" "$STORAGE_DEADLINE" storage_clients
+  log "waiting ${STORAGE_GRACE}s for storage to power off"
+  sleep "$STORAGE_GRACE"
+
+  log "sending shutdown.return"
+  nut_session "INSTCMD $UPS shutdown.return" || log "shutdown.return failed"
+
+  if [[ $DRY_RUN == true ]]; then
+    log "DRY_RUN: would clear FSD: $CLEAR_FSD_CMD"
+  else
+    log "clearing FSD: $CLEAR_FSD_CMD"
+    $CLEAR_FSD_CMD || log "clearing FSD failed"
+  fi
+}
+
+log "armed: commit after ${COMMIT_DELAY}s on battery (DRY_RUN=$DRY_RUN)"
+while :; do
+  ob_since=
+  while :; do
+    if [[ $(status) == *OB* ]]; then
+      if [[ -z $ob_since ]]; then
+        ob_since=$SECONDS
+        log "on battery"
+      fi
+      ((SECONDS - ob_since >= COMMIT_DELAY)) && break
+    elif [[ -n $ob_since ]]; then
+      log "back on line after $((SECONDS - ob_since))s; not committed"
+      ob_since=
+    fi
+    sleep "$POLL"
+  done
+
+  sequence
+
+  until s=$(status) && [[ $s == *OL* && $s != *OB* ]]; do
+    sleep "$POLL"
+  done
+  log "on line again: re-armed"
+done
