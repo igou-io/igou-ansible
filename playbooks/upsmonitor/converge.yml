@@ -1,6 +1,6 @@
 ---
 # Full convergence for the upsmonitor Raspberry Pi: linux baseline +
-# node_exporter + NUT netserver + nut_exporter.
+# node_exporter + NUT netserver + shutdown sequencer + nut_exporter.
 #
 #   ansible-playbook playbooks/upsmonitor/converge.yml \
 #     -i igou-inventory/inventory.yaml -l upsmonitor.igou.systems
@@ -29,6 +29,9 @@
 
 - name: Import NUT netserver setup
   ansible.builtin.import_playbook: setup-nut.yml
+
+- name: Import UPS shutdown sequencer setup
+  ansible.builtin.import_playbook: setup-sequencer.yml
 
 - name: Import nut_exporter setup
   ansible.builtin.import_playbook: setup-exporter.yml

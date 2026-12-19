@@ -1,0 +1,74 @@
+---
+# Upsmonitor convergence - shutdown sequencer phase. Runs ups-sequencer
+# (files/ups-sequencer) as a root systemd service for the UPS that feeds
+# storage and compute, so a long outage shuts the rack down in dependency
+# order: compute first (its own NUT clients), then storage (FSD), then a
+# UPS power cycle (shutdown.return) so every host boots again on mains.
+#
+# Driven by `ups_sequencer` in igou-inventory
+# host_vars/upsmonitor.igou.systems.yml; hosts without it are skipped.
+# The sequencer logs in as the local `upsmon` primary account, which
+# upsd.users.j2 grants the shutdown.return instant command.
+- name: Upsmonitor convergence - UPS shutdown sequencer
+  hosts: "{{ ansible_limit | default('upsmonitor.igou.systems') }}"
+  become: true
+  gather_facts: false
+
+  vars:
+    _nut_upsmon_password: "{{ nut_upsmon_password_lookup }}"
+
+  tasks:
+    - name: Skip hosts without a sequencer definition
+      ansible.builtin.meta: end_host
+      when: ups_sequencer is not defined
+
+    - name: Assert the sequencer definition is complete
+      ansible.builtin.assert:
+        that:
+          - ups_sequencer.ups is defined
+          - ups_sequencer.storage_clients | default([]) | length > 0
+        fail_msg: >-
+          ups_sequencer must define ups and storage_clients (see igou-inventory
+          host_vars/upsmonitor.igou.systems.yml).
+
+    - name: Install the sequencer
+      ansible.builtin.copy:
+        src: files/ups-sequencer
+        dest: /usr/local/sbin/ups-sequencer
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Restart ups-sequencer
+
+    - name: Configure the sequencer
+      ansible.builtin.template:
+        src: templates/ups-sequencer.env.j2
+        dest: /etc/nut/ups-sequencer.env
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true  # rendered content carries the upsmon password
+      notify: Restart ups-sequencer
+
+    - name: Install the sequencer unit
+      ansible.builtin.template:
+        src: templates/ups-sequencer.service.j2
+        dest: /etc/systemd/system/ups-sequencer.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart ups-sequencer
+
+    - name: Enable and start the sequencer
+      ansible.builtin.systemd_service:
+        name: ups-sequencer.service
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: Restart ups-sequencer
+      ansible.builtin.systemd_service:
+        name: ups-sequencer.service
+        state: restarted
+        daemon_reload: true
