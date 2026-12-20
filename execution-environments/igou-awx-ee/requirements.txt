@@ -1,4 +1,4 @@
-ncclient==0.7.1
+ncclient==0.7.2
 paramiko==5.1.0
 pykerberos==1.2.4
 distlib==0.4.4
