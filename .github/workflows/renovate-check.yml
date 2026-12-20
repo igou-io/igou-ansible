@@ -26,7 +26,7 @@ jobs:
   coverage:
     runs-on: ubuntu-latest
     container:
-      image: docker.io/renovate/renovate:45.25.3@sha256:0687c42a10fe5f78c50a4976a66d6b3e877b1ff9c582966dd5451e0f03b683de
+      image: docker.io/renovate/renovate:45.28.0@sha256:b0ad83925d0a93f233247c851433f909d7f8471ac1aba45aaae28d7fc053b72c
       options: --user 0
     steps:
       - name: Checkout repository
