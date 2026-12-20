@@ -1,0 +1,82 @@
+---
+# Open or close a timed firewall access window on the router (AAP template
+# routeros_access_window). The window is a dynamic entry in a RouterOS
+# address list; the mangle and forward rules in igou-inventory
+# host_vars/rb5009.igou.systems.yml admit listed sources to the window's
+# targets and drop live sessions once the entry expires or is removed. A
+# router reboot clears every open window.
+#
+# Variables (template survey or extra_vars):
+#   access_window_address   source IP to admit (required)
+#   access_window_list      address list, must end in _window; default
+#                           access_window
+#   access_window_duration  RouterOS duration such as 30m, 4h or 1d; default 1h
+#   access_window_state     present opens or restarts the window, absent
+#                           closes it now; default present
+#
+# Requires the onepassword-connect-token credential (api-ssl login).
+- name: Open or close a RouterOS firewall access window
+  hosts: "{{ ansible_limit | default('routeros_router') }}"
+  gather_facts: false
+  vars:
+    access_window_list: access_window
+    access_window_duration: 1h
+    access_window_state: present
+  module_defaults:
+    community.routeros.api:
+      hostname: "{{ inventory_hostname }}"
+      username: "{{ access_window_api_username | default(omit) }}"
+      password: "{{ access_window_api_password | default(omit) }}"
+      port: "{{ routeros_api_connection.port }}"
+      tls: "{{ routeros_api_connection.tls }}"
+      validate_certs: "{{ routeros_api_connection.validate_certs }}"
+  tasks:
+    - name: Validate the window request
+      ansible.builtin.assert:
+        that:
+          - access_window_list is match('^[a-z0-9_]+_window$')
+          - access_window_address | ansible.utils.ipaddr('address')
+          - access_window_duration is match('^([0-9]+[smhdw])+$')
+          - access_window_state in ['present', 'absent']
+        quiet: true
+
+    - name: Resolve the api-ssl credentials once
+      ansible.builtin.set_fact:
+        access_window_api_username: "{{ routeros_api_credentials.username }}"
+        access_window_api_password: "{{ routeros_api_credentials.password }}"
+      no_log: true
+
+    - name: Find the current window entry
+      community.routeros.api:
+        path: ip firewall address-list
+        extended_query:
+          attributes:
+            - .id
+          where:
+            - attribute: list
+              is: "=="
+              value: "{{ access_window_list }}"
+            - attribute: address
+              is: "=="
+              value: "{{ access_window_address }}"
+      register: access_window_current
+
+    # Removing first makes present restart the timer instead of failing on a
+    # duplicate entry.
+    - name: Remove the current window entry
+      community.routeros.api:
+        path: ip firewall address-list
+        remove: "{{ item['.id'] }}"
+      loop: "{{ access_window_current.msg }}"
+      loop_control:
+        label: "{{ access_window_list }} {{ access_window_address }}"
+
+    - name: Open the window
+      community.routeros.api:
+        path: ip firewall address-list
+        add: >-
+          list={{ access_window_list }}
+          address={{ access_window_address }}
+          timeout={{ access_window_duration }}
+          comment=access_window
+      when: access_window_state == 'present'
