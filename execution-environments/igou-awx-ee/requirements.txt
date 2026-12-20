@@ -1,7 +1,7 @@
 ncclient==0.7.2
 paramiko==5.1.0
 pykerberos==1.2.4
-distlib==0.4.4
+distlib==0.4.5
 dnspython==2.9.2
 pyOpenSSL==26.5.1
 pypsrp[kerberos,credssp]==0.9.1
