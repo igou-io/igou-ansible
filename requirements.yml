@@ -48,7 +48,7 @@ collections:
   - name: ansible.netcommon
     version: 8.8.0
   - name: community.routeros
-    version: 3.24.0
+    version: 3.24.1
   - name: david_igou.routeros_configuration
     version: 0.0.9-alpha
   - name: amazon.aws
