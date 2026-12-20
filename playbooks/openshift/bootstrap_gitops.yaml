@@ -409,6 +409,24 @@
                       hs.status = "Progressing"
                       hs.message = "Waiting for InstallPlan to complete"
                       return hs
+                  # A Velero Backup is a record of a run, not desired state.
+                  # Argo CD's built-in check reports a failed or partially
+                  # failed Backup as Degraded until it expires (30 days), and
+                  # root-applications waits for a healthy oadp Application, so
+                  # one failed nightly backup stopped every later sync wave.
+                  # Backup failures are alerted by the VeleroBackup* rules.
+                  - group: velero.io
+                    kind: Backup
+                    check: |
+                      hs = {}
+                      hs.status = "Healthy"
+                      hs.message = "Backup record"
+                      if obj.status ~= nil then
+                        if obj.status.phase ~= nil then
+                          hs.message = obj.status.phase
+                        end
+                      end
+                      return hs
                 grafana:
                   enabled: false
                   ingress:

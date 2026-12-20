@@ -1,0 +1,3 @@
+---
+bugfixes:
+  - bootstrap_gitops - the ocp Argo CD instance no longer reports a failed or partially failed Velero ``Backup`` as Degraded. One such backup kept the ``oadp`` Application Degraded until it expired, and ``root-applications`` stopped at that sync wave, so new Application entries were not applied.
