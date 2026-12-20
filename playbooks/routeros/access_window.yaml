@@ -1,0 +1,167 @@
+---
+# Open or close a timed firewall access window on the router (AAP template
+# routeros_access_window). A window is a set of expiring RouterOS
+# address-list entries: the source in access_window and each target in
+# access_window_targets (tcp 80,443) or, for ports: all, also in
+# access_window_targets_all. The mangle and forward rules in igou-inventory
+# host_vars/rb5009.igou.systems.yml admit marked source -> target traffic
+# only while both ends are listed and drop live sessions afterwards. Nothing
+# here is permanent: a router reboot clears every open window.
+#
+# The lists are shared, so every open source reaches every open target.
+#
+# Variables (extra_vars):
+#   access_window_source    source IPv4 address (required)
+#   access_window_targets   list of targets, each `address` (IPv4) and
+#                           optional `ports` (web, the default, or all);
+#                           required for present
+#   access_window_duration  RouterOS duration such as 30m, 8h or 1d;
+#                           default 1h
+#   access_window_state     present opens the targets for the duration and
+#                           keeps the source listed at least that long;
+#                           absent closes the listed targets, or everything
+#                           when no targets are given; default present
+#
+# Requires the onepassword-connect-token credential (api-ssl login).
+- name: Open or close a RouterOS firewall access window
+  hosts: "{{ ansible_limit | default('routeros_router') }}"
+  gather_facts: false
+  vars:
+    access_window_targets: []
+    access_window_duration: 1h
+    access_window_state: present
+    access_window_lists:
+      - access_window_targets
+      - access_window_targets_all
+    access_window_target_addresses: "{{ access_window_targets | map(attribute='address') | list }}"
+  module_defaults:
+    community.routeros.api:
+      hostname: "{{ inventory_hostname }}"
+      username: "{{ access_window_api_username | default(omit) }}"
+      password: "{{ access_window_api_password | default(omit) }}"
+      port: "{{ routeros_api_connection.port }}"
+      tls: "{{ routeros_api_connection.tls }}"
+      validate_certs: "{{ routeros_api_connection.validate_certs }}"
+  tasks:
+    - name: Validate the window request
+      ansible.builtin.assert:
+        that:
+          - access_window_source is ansible.utils.ipv4_address
+          - access_window_target_addresses | reject('ansible.utils.ipv4_address') | list | length == 0
+          - access_window_targets | map(attribute='ports', default='web') | difference(['web', 'all']) | length == 0
+          - access_window_duration is match('^([0-9]+[wdhms])+$')
+          - access_window_state in ['present', 'absent']
+          - access_window_state == 'absent' or access_window_targets | length > 0
+        quiet: true
+
+    - name: Resolve the api-ssl credentials once
+      ansible.builtin.set_fact:
+        access_window_api_username: "{{ routeros_api_credentials.username }}"
+        access_window_api_password: "{{ routeros_api_credentials.password }}"
+      no_log: true
+
+    - name: Read the window entries
+      community.routeros.api:
+        path: ip firewall address-list
+        extended_query:
+          attributes:
+            - .id
+            - list
+            - address
+            - timeout
+          where:
+            - attribute: list
+              is: in
+              value:
+                - access_window
+                - access_window_targets
+                - access_window_targets_all
+      register: access_window_entries
+
+    # Present replaces the named targets; absent removes them, or every
+    # entry when no targets are given. The source is handled below.
+    - name: Remove the affected target entries
+      community.routeros.api:
+        path: ip firewall address-list
+        remove: "{{ item['.id'] }}"
+      loop: >-
+        {{ access_window_target_entries
+           | selectattr('address', 'in', access_window_target_addresses) | list
+           if access_window_targets else access_window_target_entries }}
+      loop_control:
+        label: "{{ item.list }} {{ item.address }}"
+      vars:
+        access_window_target_entries: >-
+          {{ access_window_entries.msg | selectattr('list', 'in', access_window_lists) | list }}
+
+    - name: Add the target entries
+      community.routeros.api:
+        path: ip firewall address-list
+        add: >-
+          list={{ item.1 }}
+          address={{ item.0.address }}
+          timeout={{ access_window_duration }}
+          comment=access_window
+      loop: "{{ access_window_target_rows }}"
+      loop_control:
+        label: "{{ item.1 }} {{ item.0.address }}"
+      vars:
+        access_window_target_rows: >-
+          {{ (access_window_targets | product(['access_window_targets']) | list)
+             + (access_window_targets | selectattr('ports', 'defined')
+                | selectattr('ports', '==', 'all')
+                | product(['access_window_targets_all']) | list) }}
+      when: access_window_state == 'present'
+
+    # Keep the source listed until its latest target expires: extend it when
+    # the new window outlasts the current one, never shorten it.
+    - name: Compare the source window with the request
+      ansible.builtin.set_fact:
+        access_window_source_entries: >-
+          {{ access_window_entries.msg
+             | selectattr('list', '==', 'access_window')
+             | selectattr('address', '==', access_window_source) | list }}
+        access_window_remaining: >-
+          {%- set f = {'w': 604800, 'd': 86400, 'h': 3600, 'm': 60, 's': 1, 'ms': 0} -%}
+          {%- set ns = namespace(t=0) -%}
+          {%- for e in access_window_entries.msg
+                | selectattr('list', '==', 'access_window')
+                | selectattr('address', '==', access_window_source) -%}
+          {%- set t = namespace(v=0) -%}
+          {%- for n, u in (e.timeout | default('')) | regex_findall('(\d+)(ms|[wdhms])') -%}
+          {%- set t.v = t.v + (n | int) * f[u] -%}
+          {%- endfor -%}
+          {%- set ns.t = [ns.t, t.v] | max -%}
+          {%- endfor -%}
+          {{ ns.t }}
+        access_window_requested: >-
+          {%- set f = {'w': 604800, 'd': 86400, 'h': 3600, 'm': 60, 's': 1} -%}
+          {%- set ns = namespace(t=0) -%}
+          {%- for n, u in access_window_duration | regex_findall('(\d+)([wdhms])') -%}
+          {%- set ns.t = ns.t + (n | int) * f[u] -%}
+          {%- endfor -%}
+          {{ ns.t }}
+
+    - name: Remove the source entry
+      community.routeros.api:
+        path: ip firewall address-list
+        remove: "{{ item['.id'] }}"
+      loop: "{{ access_window_source_entries }}"
+      loop_control:
+        label: "access_window {{ access_window_source }}"
+      when: >-
+        (access_window_state == 'present'
+         and access_window_requested | int > access_window_remaining | int)
+        or (access_window_state == 'absent' and not access_window_targets)
+
+    - name: Add the source entry
+      community.routeros.api:
+        path: ip firewall address-list
+        add: >-
+          list=access_window
+          address={{ access_window_source }}
+          timeout={{ access_window_duration }}
+          comment=access_window
+      when:
+        - access_window_state == 'present'
+        - access_window_requested | int > access_window_remaining | int
