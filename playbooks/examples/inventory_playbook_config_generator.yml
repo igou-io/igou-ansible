@@ -1,8 +1,10 @@
 ---
 # Upstream example from cisco.catalystcenter 2.16.0
-# (playbooks/inventory_playbook_config_generator.yml). The only change is that
-# the catalystcenter_* connection variables come from the AAP job template
-# instead of a credentials.yml vars file.
+# (playbooks/inventory_playbook_config_generator.yml). Local changes:
+# - The catalystcenter_* connection variables come from the AAP job template
+#   instead of a credentials.yml vars file.
+# - The last two tasks display the generated files, which AAP discards with the
+#   job pod. The default-path file from Example 1 matches Example 2's.
 - name: Generate Inventory YAML Playbook Configurations from Cisco Catalyst Center
   hosts: localhost
   connection: local
@@ -71,3 +73,16 @@
           global_filters:
             device_roles: ["UNKNOWN"]
             device_identifier: "serial_number"
+
+    - name: Find the generated inventory configs
+      ansible.builtin.find:
+        paths: "{{ playbook_dir }}/tmp"
+        patterns: "catc_*.yml"
+      register: generated_configs
+
+    - name: Display the generated inventory configs
+      ansible.builtin.debug:
+        msg: "{{ (lookup('ansible.builtin.file', item.path) | from_yaml).config }}"
+      loop: "{{ generated_configs.files | sort(attribute='path') }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
