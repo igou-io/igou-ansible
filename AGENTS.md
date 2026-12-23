@@ -70,6 +70,7 @@ Playbooks are organized by infrastructure domain under `playbooks/`:
 - `windows/` - Windows host automation (WinRM/SSH): app provisioning, users, updates, IIS, AD join
 - `aap/` - automation platform configuration
 - `armbian/` - ARM SBC fleet lifecycle (image build, provisioning, boot modes)
+- `examples/` - upstream vendor sample playbooks
 - `rpi_netboot/` - Raspberry Pi netboot lifecycle (EEPROM enroll, NFS rootfs staging, cmdline pins)
 - Root-level playbooks for common ops (system-update, system-reboot)
 

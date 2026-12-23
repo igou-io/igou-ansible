@@ -21,6 +21,7 @@ syntax-check: install-deps
 	    -o \( -name '*.yml' -o -name '*.yaml' \) \
 	    ! -path 'playbooks/aap/ansible-navigator.yml' \
 	    ! -path 'playbooks/rhel/rhsm-system-register.yml' \
+	    ! -path 'playbooks/examples/inventory_playbook_config_generator.yml' \
 	    ! -name 'orchestrator-workflow.yml' \
 	    ! -name '*-orchestrator-workflow.yml' -print | sort); do \
 		echo "Checking $${playbook}..."; \

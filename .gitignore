@@ -19,3 +19,9 @@ testvars.yml
 .claude/settings.local.json
 __pycache__/
 .venv/
+
+# Output of playbooks/examples/inventory_playbook_config_generator.yml
+/playbooks/examples/tmp/
+/playbooks/examples/catalystcenter.log
+/playbooks/examples/inventory_playbook_config_*.yml
+!/playbooks/examples/inventory_playbook_config_generator.yml

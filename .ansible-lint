@@ -26,6 +26,7 @@ exclude_paths:
   # dispatch, so ansible-lint would otherwise try to parse it as Ansible content.
   - playbooks/linux/disk/orchestrator-workflow.yml  # AO workflow export
   - playbooks/rhel/rhsm-system-register.yml  # redhat.rhel_system_roles.rhc
+  - playbooks/examples/inventory_playbook_config_generator.yml  # cisco.catalystcenter (RHEL EE only)
   - playbooks/taint-nodes.yaml  # node_taint role
   - playbooks/zfs/  # ansible-zfs
   - roles/kubevirt_provision_survey/  # infra.controller_configuration.job_templates

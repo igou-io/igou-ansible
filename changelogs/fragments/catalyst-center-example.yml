@@ -1,0 +1,3 @@
+---
+minor_changes:
+  - Added the ``cisco.catalystcenter`` collection and its Python SDK to the RHEL 9 EE, with an upstream example playbook in ``playbooks/examples``.
