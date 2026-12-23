@@ -1,3 +1,4 @@
+catalystcentersdk==3.2.3.0.5
 pytz==2026.6
 python-dateutil==2.9.0.post0
 systemd-python==235
