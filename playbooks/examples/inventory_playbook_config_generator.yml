@@ -1,8 +1,15 @@
 ---
 # Upstream example from cisco.catalystcenter 2.16.0
-# (playbooks/inventory_playbook_config_generator.yml). The only change is that
-# the catalystcenter_* connection variables come from the AAP job template
-# instead of a credentials.yml vars file.
+# (playbooks/inventory_playbook_config_generator.yml). Local changes:
+# - The catalystcenter_* connection variables come from the AAP job template
+#   instead of a credentials.yml vars file.
+# - The last tasks display the generated files, which AAP discards with the job
+#   pod, and copy them to catalystcenter_copy_host when it is set. The
+#   default-path file from Example 1 matches Example 2's.
+#
+# Optional variables:
+#   catalystcenter_copy_host: inventory host that receives the files over SSH
+#   catalystcenter_copy_dest: existing directory on that host (default /tmp)
 - name: Generate Inventory YAML Playbook Configurations from Cisco Catalyst Center
   hosts: localhost
   connection: local
@@ -71,3 +78,30 @@
           global_filters:
             device_roles: ["UNKNOWN"]
             device_identifier: "serial_number"
+
+    - name: Find the generated inventory configs
+      ansible.builtin.find:
+        paths: "{{ playbook_dir }}/tmp"
+        patterns: "catc_*.yml"
+      register: generated_configs
+
+    - name: Display the generated inventory configs
+      ansible.builtin.debug:
+        msg: "{{ (lookup('ansible.builtin.file', item.path) | from_yaml).config }}"
+      loop: "{{ generated_configs.files | sort(attribute='path') }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: Copy the generated inventory configs to a server
+      ansible.builtin.copy:
+        src: "{{ item.path }}"
+        dest: "{{ catalystcenter_copy_dest | default('/tmp') }}/"
+        mode: "0644"
+      loop: "{{ generated_configs.files | sort(attribute='path') }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      delegate_to: "{{ catalystcenter_copy_host | default(inventory_hostname) }}"
+      when: catalystcenter_copy_host is defined
+      vars:
+        # The play-level local connection would otherwise apply to the delegate.
+        ansible_connection: ssh
