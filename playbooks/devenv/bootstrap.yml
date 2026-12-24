@@ -37,7 +37,7 @@
     packages_install_extra_packages: "{{ devenv_full_toolset }}"
     packages_install_pip_packages: "{{ devenv_full_toolset }}"
     packages_install_onepassword: "{{ devenv_full_toolset }}"
-    packages_install_github_cli: "{{ devenv_full_toolset }}"
+    packages_install_github_cli: true  # clones the private repos with the gh login
     packages_install_claude_code: "{{ devenv_full_toolset }}"
     packages_install_cursor_agent: "{{ devenv_full_toolset }}"
 
