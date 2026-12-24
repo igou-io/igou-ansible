@@ -7,13 +7,12 @@
 # david_igou.devhost). Deliberately no packages / docker / host prep here.
 hostname: {{ vm_name }}
 ssh_pwauth: false
-# The home volume outlives the VM: format it only when it is blank.
-fs_setup:
-  - label: home
-    filesystem: xfs
-    device: /dev/disk/by-id/virtio-home
-    partition: none
-    overwrite: false
+# The home volume outlives the VM: format it only when it is blank. Do not use
+# fs_setup here: it formats an unpartitioned disk even with `overwrite: false`.
+# mkfs.xfs without -f refuses a disk that already holds a filesystem.
+bootcmd:
+  - udevadm settle
+  - blkid -p /dev/disk/by-id/virtio-home || mkfs.xfs -L home /dev/disk/by-id/virtio-home
 mounts:
   - - /dev/disk/by-id/virtio-home
     - /home
