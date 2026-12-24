@@ -483,6 +483,28 @@
             state: directory
             mode: "0755"
 
+    # A rebuilt VM gets a new root disk. Keeping Tailscale's state on the home
+    # volume preserves its tailnet address, which links between machines use.
+    - name: Keep the tailnet identity on the home volume
+      when: devenv_tailscale_state_dir is defined
+      become: true
+      block:
+        - name: Create the persistent Tailscale state directory
+          ansible.builtin.file:
+            path: "{{ devenv_tailscale_state_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Mount it where Tailscale keeps its state
+          ansible.posix.mount:
+            path: /var/lib/tailscale
+            src: "{{ devenv_tailscale_state_dir }}"
+            fstype: none
+            opts: bind
+            state: mounted
+
     - name: Clone the igou-devenv repo at the pinned release (public, HTTPS)
       # Pinned to devenv_repo_version and updated on converge — the one repo the
       # automation owns; the rest below are clone-if-absent only. Kept at
