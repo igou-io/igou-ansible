@@ -10,11 +10,6 @@
       changed_when: false
     - name: Open a fresh login session
       ansible.builtin.meta: reset_connection
-    - name: Provide the checkout path required by the devcontainer's skill linker
-      ansible.builtin.file:
-        path: /home/igou/workspace/igou-skills
-        state: directory
-        mode: '0755'
 - name: Deploy the production devenv
   ansible.builtin.import_playbook: ../../playbooks/devenv/bootstrap.yml
 - name: Wait for the devcontainer's T3 service to finish starting

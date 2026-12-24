@@ -542,6 +542,15 @@
         - devenv_workspace_clone.results
           | selectattr('failed', 'defined') | selectattr('failed') | list | length > 0
 
+    - name: Provide the skills directory the devcontainer links to
+      # igou-skills is private, so a new VM cannot clone it before the first
+      # `gh auth login`, and the container setup fails without the directory.
+      # A clone still works into this empty directory.
+      ansible.builtin.file:
+        path: "{{ ansible_user_dir }}/workspace/igou-skills"
+        state: directory
+        mode: "0755"
+
     - name: Install the Docker SDK for Python (the community.docker modules need it on the target)
       # python3-docker is in EPEL; enable EPEL only (from the Stream extras repo) — this
       # does NOT run the dnf5-fragile CRB step the packages role's extra_packages would.
