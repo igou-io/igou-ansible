@@ -473,7 +473,7 @@
             path: "{{ devenv_shared_host_path }}"
             src: "{{ devenv_shared_nfs_src }}"
             fstype: nfs4
-            opts: vers=4.2,softerr,timeo=100,retrans=3,nofail,_netdev,nosuid,nodev
+            opts: vers=4.2,softerr,timeo=50,retrans=2,nofail,_netdev,nosuid,nodev
             state: mounted
           become: true
 
