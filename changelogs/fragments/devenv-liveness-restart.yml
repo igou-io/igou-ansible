@@ -1,0 +1,3 @@
+---
+minor_changes:
+  - devenv - ``igou-devenv.service`` now probes T3 Code and restarts the devcontainer with a growing delay when T3 stops answering, instead of only starting it at boot.

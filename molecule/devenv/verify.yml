@@ -114,3 +114,38 @@
       ansible.builtin.assert:
         that:
           - "'node_uname_info' in molecule_devenv_metrics.content"
+- name: Verify the devcontainer restarts when only T3 dies
+  hosts: devenv
+  gather_facts: false
+  tasks:
+    - name: Kill T3 and leave its container running
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - igou-devenv
+          - pkill
+          - --full
+          - t3.* serve --host
+      changed_when: true
+    - name: Wait for the liveness probe to restart the same container
+      community.docker.docker_container_info:
+        name: igou-devenv
+      register: molecule_devenv_restarted
+      retries: 36
+      delay: 5
+      until:
+        - molecule_devenv_restarted.container.State.Running
+        - molecule_devenv_restarted.container.State.StartedAt != molecule_devenv_release.container.State.StartedAt
+    - name: Require the container to be reused, not recreated
+      ansible.builtin.assert:
+        that:
+          - molecule_devenv_restarted.container.Id == molecule_devenv_release.container.Id
+    - name: Require T3 to answer again
+      ansible.builtin.uri:
+        url: http://127.0.0.1:3773/
+        status_code: 200
+      register: molecule_devenv_t3_recovered
+      retries: 24
+      delay: 5
+      until: molecule_devenv_t3_recovered.status == 200
