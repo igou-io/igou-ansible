@@ -37,6 +37,7 @@ vm_machine_type: q35
 vm_architecture: ""          # spec.template.spec.architecture (e.g. amd64); omitted when empty
 vm_node_selector: {}         # spec.template.spec.nodeSelector; omitted when empty
 vm_tolerations: []           # spec.template.spec.tolerations; omitted when empty
+vm_affinity: {}              # spec.template.spec.affinity; omitted when empty
 
 # Node-drain eviction behaviour (spec.template.spec.evictionStrategy). Empty ->
 # omitted, so the VM inherits the HyperConverged cluster default. Set to None on
@@ -51,7 +52,7 @@ vm_log_serial_console: true
 # Attach EXISTING PVCs as extra data disks. Plain persistentVolumeClaim volumes
 # (NOT dataVolumeTemplates) -> they SURVIVE VM delete/rebuild.
 vm_extra_pvcs: []
-#   - name: state          # disk/volume name inside the VM
+#   - name: state          # disk/volume name and serial (/dev/disk/by-id/virtio-state)
 #     claim: hermes-state   # existing PVC claimName
 
 # cloud-init NoCloud userData (string). Empty -> no cloud-init disk attached.
