@@ -567,11 +567,41 @@
     - name: Provide the skills directory the devcontainer links to
       # igou-skills is private, so a new VM cannot clone it before the first
       # `gh auth login`, and the container setup fails without the directory.
-      # A clone still works into this empty directory.
       ansible.builtin.file:
         path: "{{ ansible_user_dir }}/workspace/igou-skills"
         state: directory
         mode: "0755"
+
+    - name: Turn that directory into the igou-skills clone once gh is signed in
+      # Claude Code syncs its own skills into it (git-ignored), so a plain
+      # `git clone` refuses the non-empty directory. This keeps those files.
+      # The git module has no equivalent for either step.
+      vars:
+        _url: "{{ devenv_workspace_repos | default([]) | select('search', '/igou-skills\\.git$') | first | default('') }}"
+        _dir: "{{ ansible_user_dir }}/workspace/igou-skills"
+      when: _url | length > 0
+      block:
+        - name: Check whether igou-skills can be cloned  # noqa: command-instead-of-module
+          ansible.builtin.command:
+            cmd: "git ls-remote --exit-code {{ _url }} refs/heads/main"
+            creates: "{{ _dir }}/.git"
+          environment:
+            GIT_TERMINAL_PROMPT: "0"
+          register: devenv_skills_remote
+          changed_when: false
+          failed_when: false
+
+        - name: Clone igou-skills around the existing files
+          ansible.builtin.command:
+            cmd: "{{ item }}"
+            chdir: "{{ _dir }}"
+          loop:
+            - git init --initial-branch=main
+            - "git remote add origin {{ _url }}"
+            - git fetch origin
+            - git checkout --track -B main origin/main
+          when: "'refs/heads/main' in devenv_skills_remote.stdout | default('')"
+          changed_when: true
 
     - name: Install the Docker SDK for Python (the community.docker modules need it on the target)
       # python3-docker is in EPEL; enable EPEL only (from the Stream extras repo) — this
