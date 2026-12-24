@@ -114,33 +114,61 @@
       ansible.builtin.assert:
         that:
           - "'node_uname_info' in molecule_devenv_metrics.content"
-- name: Verify the devcontainer restarts when only T3 dies
+- name: Verify T3 is isolated from its agents and recovers on its own
   hosts: devenv
   gather_facts: false
+  vars:
+    molecule_devenv_app_slice: /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice
+    molecule_devenv_t3_pid:
+      - docker
+      - exec
+      - --user=igou
+      - --env=XDG_RUNTIME_DIR=/run/user/1000
+      - igou-devenv
+      - systemctl
+      - --user
+      - show
+      - --property=MainPID
+      - --value
+      - t3code.service
   tasks:
+    - name: Read the CPU weights of T3 and its agents
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - igou-devenv
+          - cat
+          - "{{ molecule_devenv_app_slice }}/t3code.service/cpu.weight"
+          - "{{ molecule_devenv_app_slice }}/app-t3code.slice/cpu.weight"
+      register: molecule_devenv_weights
+      changed_when: false
+    - name: Require T3 to outweigh its agents
+      ansible.builtin.assert:
+        that:
+          - molecule_devenv_weights.stdout_lines == ['1000', '10']
+    - name: Read T3's process ID
+      ansible.builtin.command:
+        argv: "{{ molecule_devenv_t3_pid }}"
+      register: molecule_devenv_t3_before
+      changed_when: false
     - name: Kill T3 and leave its container running
       ansible.builtin.command:
         argv:
           - docker
           - exec
           - igou-devenv
-          - pkill
-          - --full
-          - t3.* serve --host
+          - kill
+          - "{{ molecule_devenv_t3_before.stdout }}"
       changed_when: true
-    - name: Wait for the liveness probe to restart the same container
-      community.docker.docker_container_info:
-        name: igou-devenv
-      register: molecule_devenv_restarted
-      retries: 36
+    - name: Wait for systemd to start T3 again
+      ansible.builtin.command:
+        argv: "{{ molecule_devenv_t3_pid }}"
+      register: molecule_devenv_t3_after
+      changed_when: false
+      retries: 12
       delay: 5
-      until:
-        - molecule_devenv_restarted.container.State.Running
-        - molecule_devenv_restarted.container.State.StartedAt != molecule_devenv_release.container.State.StartedAt
-    - name: Require the container to be reused, not recreated
-      ansible.builtin.assert:
-        that:
-          - molecule_devenv_restarted.container.Id == molecule_devenv_release.container.Id
+      until: molecule_devenv_t3_after.stdout not in ['0', molecule_devenv_t3_before.stdout]
     - name: Require T3 to answer again
       ansible.builtin.uri:
         url: http://127.0.0.1:3773/
@@ -149,3 +177,11 @@
       retries: 24
       delay: 5
       until: molecule_devenv_t3_recovered.status == 200
+    - name: Inspect the devcontainer after the recovery
+      community.docker.docker_container_info:
+        name: igou-devenv
+      register: molecule_devenv_recovered
+    - name: Require the container to have kept running
+      ansible.builtin.assert:
+        that:
+          - molecule_devenv_recovered.container.State.StartedAt == molecule_devenv_release.container.State.StartedAt

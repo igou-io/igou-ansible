@@ -1,0 +1,40 @@
+---
+# Create the NFS folder T3 Code machines use to hand files to each other.
+# playbooks/devenv/bootstrap.yml mounts it on each machine.
+#
+# Variables (group_vars/truenas.yml):
+#   truenas_t3_shared_dataset   - ZFS dataset, exported at /mnt/<dataset>
+#   truenas_t3_shared_refquota  - size limit in bytes
+#   truenas_t3_shared_clients   - addresses allowed to mount it
+#
+# Snapshots are configured by configure_snapshots.yml (truenas_snapshot_tasks).
+- name: Configure the shared T3 folder on TrueNAS
+  hosts: truenas
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Create the dataset
+      arensb.truenas.filesystem:
+        name: "{{ truenas_t3_shared_dataset }}"
+        state: present
+        type: FILESYSTEM
+        atime: "OFF"
+        compression: LZ4
+        refquota: "{{ truenas_t3_shared_refquota | int }}"
+
+    - name: Give it to igou, UID 1000 on every T3 machine
+      ansible.builtin.file:
+        path: "/mnt/{{ truenas_t3_shared_dataset }}"
+        state: directory
+        owner: "1000"
+        group: "1000"
+        mode: "0770"
+      become: true
+
+    - name: Export it to the T3 machines
+      arensb.truenas.sharing_nfs:
+        name: T3 shared
+        path: "/mnt/{{ truenas_t3_shared_dataset }}"
+        state: present
+        enabled: true
+        hosts: "{{ truenas_t3_shared_clients }}"
