@@ -54,6 +54,13 @@
     # devenv extras
     devenv_repo: https://github.com/igou-io/igou-devenv.git
     devenv_launch_devcontainer: true
+    # Handoff folder shared by all T3 machines; skipped without a source.
+    devenv_shared_host_path: /mnt/t3-shared
+    # rslave: a share mounted after the container started still appears in it.
+    devenv_extra_mounts: >-
+      {{ ['source=' ~ devenv_shared_host_path
+          ~ ',target=/workspace/shared,type=bind,bind-propagation=rslave']
+         if devenv_shared_nfs_src is defined else [] }}
     # Native VS Code policy: wait ten days before automatic extension updates.
     devenv_editor_extension_delay_hours: 240
     devenv_editor_policy_file: /etc/vscode/policy.json
@@ -431,6 +438,51 @@
         state: directory
         mode: "0755"
 
+    # Every agent on every machine reads these instructions, so inventory owns
+    # them (group_vars/devenv/agents.yml). Edit them there: a converge replaces
+    # local changes and keeps a backup beside the file.
+    - name: Install the workspace agent instructions
+      ansible.builtin.copy:
+        content: "{{ devenv_workspace_agents_md }}"
+        dest: "{{ ansible_user_dir }}/workspace/AGENTS.md"
+        mode: "0644"
+        backup: true
+      when: devenv_workspace_agents_md is defined
+
+    - name: Point Claude at the workspace agent instructions
+      ansible.builtin.file:
+        src: AGENTS.md
+        dest: "{{ ansible_user_dir }}/workspace/CLAUDE.md"
+        state: link
+      when: devenv_workspace_agents_md is defined
+
+    # Handoff files shared by every T3 machine (playbooks/truenas/configure_t3_shared.yml).
+    # softerr: a TrueNAS outage returns errors instead of hanging T3 and its
+    # agents; nofail: the host still boots and starts T3 without the share.
+    - name: Mount the shared handoff folder
+      when: devenv_shared_nfs_src is defined
+      block:
+        - name: Install the NFS client
+          ansible.builtin.dnf:
+            name: nfs-utils
+            state: present
+          become: true
+
+        - name: Mount the share on the host
+          ansible.posix.mount:
+            path: "{{ devenv_shared_host_path }}"
+            src: "{{ devenv_shared_nfs_src }}"
+            fstype: nfs4
+            opts: vers=4.2,softerr,timeo=100,retrans=3,nofail,_netdev,nosuid,nodev
+            state: mounted
+          become: true
+
+        - name: Create the devcontainer's mount point as the login user
+          ansible.builtin.file:
+            path: "{{ ansible_user_dir }}/workspace/shared"
+            state: directory
+            mode: "0755"
+
     - name: Clone the igou-devenv repo at the pinned release (public, HTTPS)
       # Pinned to devenv_repo_version and updated on converge — the one repo the
       # automation owns; the rest below are clone-if-absent only. Kept at
@@ -552,7 +604,10 @@
           - --arg
           - img
           - "{{ devenv_image }}"
-          - del(.build) | .image = $img
+          - --argjson
+          - mounts
+          - "{{ devenv_extra_mounts | to_json }}"
+          - del(.build) | .image = $img | .mounts += $mounts
           - "{{ ansible_user_dir }}/igou-devenv/.devcontainer/devcontainer.json"
       register: devenv_devcontainer_render
       changed_when: false
@@ -562,6 +617,7 @@
         content: "{{ devenv_devcontainer_render.stdout }}\n"
         dest: "{{ ansible_user_dir }}/.local/share/igou-devenv/devcontainer-release.json"
         mode: "0644"
+      register: devenv_devcontainer_config
 
     # ------------------------------------------------------------------
     # code-server login password (owned by 1Password, not the random value
@@ -604,15 +660,16 @@
       when: devenv_launch_devcontainer | bool
 
     - name: Decide whether the devcontainer must be recreated
-      # Recreate only when it is missing or running a different image than the
-      # pin (a new release). Promoted to a fact — instead of the launch task's
+      # Recreate only when it is missing, running a different image than the
+      # pin (a new release), or its launch config changed. Promoted to a fact — instead of the launch task's
       # inline var — so the code-server-password restart task below can read it.
       # Mirrors the upstream short-circuit so `.container` is never dereferenced
       # when the container does not exist.
       ansible.builtin.set_fact:
         devenv_devcontainer_recreate: >-
           {{ not devenv_devcontainer_info.exists
-             or devenv_devcontainer_info.container.Config.Image != devenv_image }}
+             or devenv_devcontainer_info.container.Config.Image != devenv_image
+             or devenv_devcontainer_config is changed }}
       when: devenv_launch_devcontainer | bool
 
     - name: Drop code-server so the relaunch below applies a changed password

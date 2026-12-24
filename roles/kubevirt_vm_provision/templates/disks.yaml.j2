@@ -6,6 +6,7 @@
     bus: virtio
 {% for pvc in vm_extra_pvcs %}
 - name: {{ pvc.name }}
+  serial: {{ pvc.name }}
   disk:
     bus: virtio
 {% endfor %}

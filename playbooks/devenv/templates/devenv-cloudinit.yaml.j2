@@ -7,9 +7,24 @@
 # david_igou.devhost). Deliberately no packages / docker / host prep here.
 hostname: {{ vm_name }}
 ssh_pwauth: false
+# The home volume outlives the VM: format it only when it is blank.
+fs_setup:
+  - label: home
+    filesystem: xfs
+    device: /dev/disk/by-id/virtio-home
+    partition: none
+    overwrite: false
+mounts:
+  - - /dev/disk/by-id/virtio-home
+    - /home
+    - xfs
+    - defaults
+    - '0'
+    - '0'
 users:
-  - default
+  # UID 1000 matches igou in the devcontainer image, which shares this home.
   - name: {{ vm_admin_user }}
+    uid: 1000
     groups:
       - wheel
     sudo: "ALL=(ALL) NOPASSWD:ALL"
@@ -26,6 +41,10 @@ write_files:
     content: |
       Update OS packages and boot the selected kernel before configuring services.
 runcmd:
+  # A new filesystem starts unlabeled, which stops sshd reading authorized_keys.
+  - - restorecon
+    - -RF
+    - /home
   - - systemctl
     - enable
     - --now

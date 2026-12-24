@@ -1,0 +1,39 @@
+---
+# Compare every reachable T3 machine with the pinned devenv release. Read-only;
+# fails for each machine whose devcontainer runs something else. The release's
+# SBOM and attestations describe what that image contains.
+- name: Report T3 machine versions
+  hosts: "{{ ansible_limit | default('devenv') }}"
+  gather_facts: false
+  tasks:
+    - name: Read the running devcontainer
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - "--format={{ '{{' }}.Config.Image{{ '}}' }}"
+          - igou-devenv
+      register: devenv_report_image
+      changed_when: false
+
+    - name: Read the T3 Code version
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - --user
+          - igou
+          - igou-devenv
+          - t3
+          - --version
+      register: devenv_report_t3
+      changed_when: false
+
+    - name: Require the pinned release
+      ansible.builtin.assert:
+        that:
+          - devenv_report_image.stdout == devenv_image
+        success_msg: "{{ devenv_report_t3.stdout }} from {{ devenv_report_image.stdout }}"
+        fail_msg: >-
+          {{ devenv_report_t3.stdout }} from {{ devenv_report_image.stdout }};
+          the pin is {{ devenv_image }}. Run playbooks/devenv/bootstrap.yml on this host.
