@@ -8,16 +8,16 @@
 # Targets the `devenv` inventory group (github.com/igou-io/igou-inventory):
 # every devenv VM is added to that group and converged against the real
 # inventory, so its per-host connection details (ansible_host) attach
-# automatically. `ansible_limit` still narrows the run to a single host when
-# passed (AAP limit field or `--limit`); it defaults to the whole `devenv`
-# group. The play connects as remote_user igou (ansible.cfg) with the
+# automatically. Name the host with `-e ansible_limit=<host>`: a run can recreate
+# the container T3 and its agents live in, so without it nothing matches.
+# The play connects as remote_user igou (ansible.cfg) with the
 # `ansible_user_ed25519` machine credential.
 #
 # NB: intentionally NO play-level become. The david_igou.devhost roles self-elevate
 # per task, and the packages role's user-level npm / @devcontainers/cli tasks must
 # run as the igou login user (not root).
 - name: Configure the devenv host via david_igou.devhost
-  hosts: "{{ ansible_limit | default('devenv') }}"
+  hosts: "{{ ansible_limit | default('none') }}"
   gather_facts: false
   vars:
     # Toolset profile (devhost >= 27.0.0 mise interface). The operator wants the
@@ -54,12 +54,15 @@
     # devenv extras
     devenv_repo: https://github.com/igou-io/igou-devenv.git
     devenv_launch_devcontainer: true
-    # Handoff folder shared by all T3 machines; skipped without a source.
-    devenv_shared_host_path: /mnt/t3-shared
-    # rslave: a share mounted after the container started still appears in it.
+    # Handoff folder shared by all T3 machines; skipped without a source. The
+    # container binds the local parent directory, not the NFS mount itself:
+    # Docker resolves a bind source on every start, so with TrueNAS down the
+    # container (and T3) could not restart. rslave: a share mounted later still
+    # appears in it.
+    devenv_shared_host_dir: /mnt/t3
     devenv_extra_mounts: >-
-      {{ ['source=' ~ devenv_shared_host_path
-          ~ ',target=/workspace/shared,type=bind,bind-propagation=rslave']
+      {{ ['source=' ~ devenv_shared_host_dir ~ ',target=' ~ devenv_shared_host_dir
+          ~ ',type=bind,bind-propagation=rslave']
          if devenv_shared_nfs_src is defined else [] }}
     # Native VS Code policy: wait ten days before automatic extension updates.
     devenv_editor_extension_delay_hours: 240
@@ -470,18 +473,19 @@
 
         - name: Mount the share on the host
           ansible.posix.mount:
-            path: "{{ devenv_shared_host_path }}"
+            path: "{{ devenv_shared_host_dir }}/shared"
             src: "{{ devenv_shared_nfs_src }}"
             fstype: nfs4
             opts: vers=4.2,softerr,timeo=50,retrans=2,nofail,_netdev,nosuid,nodev
             state: mounted
           become: true
 
-        - name: Create the devcontainer's mount point as the login user
+        - name: Link it into the workspace
           ansible.builtin.file:
             path: "{{ ansible_user_dir }}/workspace/shared"
-            state: directory
-            mode: "0755"
+            src: "{{ devenv_shared_host_dir }}/shared"
+            state: link
+            follow: false
 
     # A rebuilt VM gets a new root disk. Keeping Tailscale's state on the home
     # volume preserves its tailnet address, which links between machines use.
@@ -908,7 +912,7 @@
 # `tailscale serve --https=443 off`.
 # ---------------------------------------------------------------------------
 - name: Configure Tailscale Serve for devenv services
-  hosts: "{{ ansible_limit | default('devenv') }}"
+  hosts: "{{ ansible_limit | default('none') }}"
   become: true
   gather_facts: false
 
