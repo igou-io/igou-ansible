@@ -29,6 +29,7 @@
         owner: "1000"
         group: "1000"
         mode: "0770"
+      become: true
 
     - name: Export it to the T3 machines
       arensb.truenas.sharing_nfs:
