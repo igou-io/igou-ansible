@@ -62,7 +62,7 @@ collections:
     version: v0.1.1-alpha
   - name: https://github.com/david-igou/ansible-collection-devhost.git
     type: git
-    version: 29.0.0
+    version: 29.0.1
   # Windows automation (playbooks/windows/)
   - name: ansible.windows
     version: 3.9.2
