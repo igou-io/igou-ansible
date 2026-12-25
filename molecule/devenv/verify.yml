@@ -92,6 +92,22 @@
             | selectattr('Destination', 'equalto', '/home/igou/.config/gh')
             | list | length == 1
         fail_msg: The devcontainer is not wired to the host's gh CLI login.
+    - name: Read the 1Password settings an agent's shell gets
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - --user=igou
+          - igou-devenv
+          - bash
+          - -c
+          - stat -c %a ~/.config/op; echo "$OP_CONNECT_HOST"; echo "$OP_CONNECT_TOKEN"
+      register: molecule_devenv_op
+      changed_when: false
+    - name: Require 1Password Connect to be configured
+      ansible.builtin.assert:
+        that:
+          - molecule_devenv_op.stdout_lines == ['700', devenv_op_connect_host, devenv_op_connect_token_lookup]
     - name: Request the externally reachable T3 service
       ansible.builtin.uri:
         url: http://{{ mp_kubevirt_endpoints['t3'].host }}:{{ mp_kubevirt_endpoints['t3'].port }}/
