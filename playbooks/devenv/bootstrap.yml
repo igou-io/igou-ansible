@@ -650,6 +650,31 @@
         state: absent
       become: true
 
+    # `op` rejects a config directory other users can read, and init.sh creates it
+    # with the default mode. The container binds it read-only and exports both
+    # files as OP_CONNECT_*. A host without these variables keeps its own files.
+    - name: Create the 1Password CLI config directory
+      ansible.builtin.file:
+        path: "{{ ansible_user_dir }}/.config/op"
+        state: directory
+        mode: "0700"
+
+    - name: Install the 1Password Connect credentials
+      when: devenv_op_connect_host is defined
+      block:
+        - name: Write the Connect address
+          ansible.builtin.copy:
+            content: "{{ devenv_op_connect_host }}"
+            dest: "{{ ansible_user_dir }}/.config/op/connect-host"
+            mode: "0600"
+
+        - name: Write the Connect token
+          ansible.builtin.copy:
+            content: "{{ devenv_op_connect_token_lookup }}"
+            dest: "{{ ansible_user_dir }}/.config/op/connect-token"
+            mode: "0600"
+          no_log: true
+
     - name: Pull the pinned devenv release image
       community.docker.docker_image_pull:
         name: "{{ devenv_image }}"
