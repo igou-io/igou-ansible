@@ -33,7 +33,7 @@ ansible-navigator:
         - K8S_AUTH_HOST
         - K8S_AUTH_VERIFY_SSL
         - MOLECULE_NO_LOG
-    image: quay.io/igou/igou-awx-ee:latest@sha256:3f03ae1e8b4296773eea789dd9d7c0d126b69c17ff131e594c249ae12f117dc4
+    image: quay.io/igou/igou-awx-ee:latest@sha256:2aa617c59bee44b43ce8bc3a83a38b2bfbe7e1cf292e0a067c1ae8d590d16492
     volume-mounts:
       - dest: /root/.kube
         options: Z
