@@ -1,6 +1,8 @@
 ---
 devenv_code_server_password: molecule-devenv-bootstrap-throwaway
 devenv_full_toolset: false
+devenv_op_connect_host: https://connect.example.invalid
+devenv_op_connect_token_lookup: molecule-devenv-connect-throwaway
 devenv_tailscale_enabled: false
 docker_data_root: /home/docker-data
 docker_prune_on_calendar: "Sun *-*-* 05:00:00"
