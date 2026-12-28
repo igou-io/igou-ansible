@@ -46,8 +46,8 @@ assert.equal(provisioner.currentValue, requirements.collections.find((dep) => de
 assert.equal((await route({ ...provisioner, packageFile: requirementsFile }, 'ansible-galaxy')).automerge, false);
 assert.equal((await route({ ...provisioner, packageFile: requirementsFile }, 'ansible-galaxy')).groupName, 'molecule provisioner');
 const general = galaxy.find((dep) => dep.depName === 'community.general');
-assert.equal((await route({ ...general, packageFile: requirementsFile }, 'ansible-galaxy')).automerge, true,
-  'Normal shared dependencies retain the inherited merge policy');
+assert.equal((await route({ ...general, packageFile: requirementsFile }, 'ansible-galaxy')).automerge, false,
+  'Shared dependencies need review while EE rebuilds are paused');
 for (const entries of [requirements.roles, requirements.collections]) {
   assert.equal(new Set(entries.map((dep) => dep.name)).size, entries.length, 'Each dependency needs one shared pin');
 }
