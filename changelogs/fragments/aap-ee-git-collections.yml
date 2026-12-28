@@ -1,0 +1,3 @@
+---
+security_fixes:
+  - igou-aap-ee-rhel9 installs the eight collections that Automation Hub does not carry from upstream Git commits instead of Ansible Galaxy.
