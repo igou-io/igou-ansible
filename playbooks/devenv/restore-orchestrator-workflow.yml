@@ -101,6 +101,7 @@ nodes:
     parameters:
       extra_vars:
         ansible_limit: ${trigger.restore_target}
+        devenv_restore_from: vscode.igou.systems
         devenv_restore_confirm: true
       credential_id: f95708b4-c5f6-4e77-a37e-3cada9757c16
       integration_id: d20b53cf-8511-4f2f-a268-2f47d2186b09

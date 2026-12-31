@@ -13,6 +13,18 @@
         dest: /home/igou/.codex/molecule-state.json
         content: '{"marker":"before-backup"}'
         mode: '0600'
+    - name: Install the SQLite command-line tool
+      ansible.builtin.dnf:
+        name: sqlite
+        state: present
+      become: true
+    - name: Mark T3's live database before the backup
+      ansible.builtin.command:
+        argv:
+          - sqlite3
+          - "{{ molecule_devenv_t3_database }}"
+          - "CREATE TABLE molecule_marker (v TEXT); INSERT INTO molecule_marker VALUES ('before-backup');"
+      changed_when: true
 
 - name: Back up the disposable state through the production playbook
   ansible.builtin.import_playbook: ../../playbooks/devenv/backup.yml
@@ -41,6 +53,13 @@
         dest: /home/igou/.codex/molecule-state.json
         content: '{"marker":"before-restore"}'
         mode: '0600'
+    - name: Change T3's live database after the backup
+      ansible.builtin.command:
+        argv:
+          - sqlite3
+          - "{{ molecule_devenv_t3_database }}"
+          - "UPDATE molecule_marker SET v = 'before-restore';"
+      changed_when: true
 
 - name: Restore the disposable state through the production playbook
   ansible.builtin.import_playbook: ../../playbooks/devenv/restore.yml
@@ -101,3 +120,55 @@
       ansible.builtin.assert:
         that:
           - (devenv_molecule_rollback_state.stdout | from_json).marker == 'before-restore'
+    - name: Read the restored T3 database
+      ansible.builtin.command:
+        argv:
+          - sqlite3
+          - "{{ molecule_devenv_t3_database }}"
+          - "PRAGMA quick_check; SELECT v FROM molecule_marker;"
+      register: devenv_molecule_t3_database
+      changed_when: false
+    - name: Require an intact T3 database from the backup
+      ansible.builtin.assert:
+        that:
+          - devenv_molecule_t3_database.stdout_lines == ['ok', 'before-backup']
+    - name: Look for leftover database copies
+      ansible.builtin.find:
+        paths: /home/igou
+        patterns: .devenv-backup.*
+        file_type: directory
+        hidden: true
+      register: devenv_molecule_leftovers
+    - name: Require the backup to have removed its database copy
+      ansible.builtin.assert:
+        that:
+          - devenv_molecule_leftovers.matched == 0
+    - name: Change T3's database again
+      ansible.builtin.command:
+        argv:
+          - sqlite3
+          - "{{ molecule_devenv_t3_database }}"
+          - "UPDATE molecule_marker SET v = 'own-state';"
+      changed_when: true
+
+- name: Restore the same archive as if it came from another host
+  ansible.builtin.import_playbook: ../../playbooks/devenv/restore.yml
+  vars:
+    devenv_restore_from: another-host
+
+- name: Verify that another host's backup leaves T3 alone
+  hosts: devenv
+  gather_facts: false
+  tasks:
+    - name: Read the T3 database after the second restore
+      ansible.builtin.command:
+        argv:
+          - sqlite3
+          - "{{ molecule_devenv_t3_database }}"
+          - "SELECT v FROM molecule_marker;"
+      register: devenv_molecule_t3_own
+      changed_when: false
+    - name: Require the host's own T3 state
+      ansible.builtin.assert:
+        that:
+          - devenv_molecule_t3_own.stdout == 'own-state'
