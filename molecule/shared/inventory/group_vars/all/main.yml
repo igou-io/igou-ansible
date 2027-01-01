@@ -88,7 +88,7 @@ molecule_guest_profiles:
   debian:
     boot_source:
       type: container_disk
-      image: quay.io/containerdisks/debian:13@sha256:8f7cdc351210070f9412a31ddf1f546a960d7dc2c2bad9d409b70ef8d41c0982
+      image: quay.io/containerdisks/debian:13@sha256:3218fb46ce5696fec1b1409dde8787c395eb4feae37872d76171f619fdbe0a7d
     ssh_user: debian
     memory: 2Gi
   windows:
