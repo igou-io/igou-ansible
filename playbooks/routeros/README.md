@@ -12,7 +12,7 @@ channel) in `group_vars/routeros.yml`.
 |---|---|---|
 | Config paths (L2/L3, firewall, DHCP, DNS, services, ...) | `configure.yaml` + host_vars `routeros_config` | Firewall chains + routing filters are ordered+purged (authoritative); everything else is additive (`content: ignore`) |
 | Management TLS cert (`ssl-web-management`) | `manage_certificates.yaml` + `routeros_certificates` | Certs can't round-trip (no key material over the API) |
-| SSH authorized keys (managed users) | `manage_users.yml` + `routeros_users` | Key material is write-only; dedup/prune by key-owner comment. `ansible-netboot`'s keys belong to the armbian_netboot collection |
+| SSH authorized keys (managed users) | `manage_users.yml` + `routeros_users` | Runs over the API and compares key material (RouterOS 7.25+). `ansible-netboot`'s keys belong to the armbian_netboot collection |
 | User passwords | `manage_user_passwords.yaml` + `routeros_password_specs` | Write-only: every run sets, never audits. igou's interactive password is deliberately unmanaged |
 | RouterOS version | `upgrade_download.yml` (stage) → `upgrade_apply.yml` (install+reboot, maintenance window) | Channel pinned via `routeros_upgrade_channel` |
 | Netboot (TFTP, flash binaries, pins) | netboot playbooks / armbian_netboot collection | Deliberately excluded from the declarative baseline |
@@ -54,5 +54,5 @@ channel) in `group_vars/routeros.yml`.
 
 Connection notes: all API playbooks resolve creds once per host from the 1P
 `<short-host>-api` item (vault `lab_routeros`) and talk api-ssl :8729 with
-`validate_certs: false` (self-signed). SSH-based plays (backups, upgrades,
-manage_users reads) use `network_cli` on port 3480.
+`validate_certs: false` (self-signed). SSH-based plays (backups, upgrades)
+use `network_cli` on port 3480.
