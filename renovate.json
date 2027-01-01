@@ -202,6 +202,14 @@
       "automergeSchedule": [
         "at any time"
       ]
+    },
+    {
+      "description": "Paused 2026-12-28 for the Ansible Galaxy compromise: merging any of these files rebuilds an EE from Galaxy. Remove once the published findings clear the pinned collections. Keep last so it overrides the automerge rules above.",
+      "matchFileNames": [
+        "requirements.yml",
+        "execution-environments/**"
+      ],
+      "automerge": false
     }
   ],
   "customManagers": [

@@ -53,17 +53,19 @@ jobs:
           git push origin HEAD:refs/heads/prerelease
           echo "Prerelease now contains main at $(git rev-parse origin/main)." >> "$GITHUB_STEP_SUMMARY"
 
+      # Paused 2026-12-28 for the Ansible Galaxy compromise, together with the
+      # schedule in igou-awx-ee-build.yml.
       # GITHUB_TOKEN pushes do not trigger push workflows. Dispatch explicitly;
       # the weekly run also refreshes RPMs when there was nothing new to merge.
-      - name: Request a prerelease image build
-        if: steps.ready.outputs.enabled == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          curl --fail-with-body --silent --show-error \
-            --request POST \
-            --header "Authorization: Bearer $GH_TOKEN" \
-            --header 'Accept: application/vnd.github+json' \
-            --header 'Content-Type: application/json' \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/igou-awx-ee-build.yml/dispatches" \
-            --data '{"ref":"prerelease"}'
+      # - name: Request a prerelease image build
+      #   if: steps.ready.outputs.enabled == 'true'
+      #   env:
+      #     GH_TOKEN: ${{ github.token }}
+      #   run: |
+      #     curl --fail-with-body --silent --show-error \
+      #       --request POST \
+      #       --header "Authorization: Bearer $GH_TOKEN" \
+      #       --header 'Accept: application/vnd.github+json' \
+      #       --header 'Content-Type: application/json' \
+      #       "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/igou-awx-ee-build.yml/dispatches" \
+      #       --data '{"ref":"prerelease"}'

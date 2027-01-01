@@ -1,0 +1,3 @@
+---
+minor_changes:
+  - Scheduled and post-sync igou-awx-ee builds were paused, and Renovate stopped merging execution environment and shared requirements updates automatically, until findings on the December 2026 Ansible Galaxy compromise are published.
