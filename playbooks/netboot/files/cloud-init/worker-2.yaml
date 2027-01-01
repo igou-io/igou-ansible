@@ -18,7 +18,7 @@ users:
 - name: igou
   groups: users
   ssh-authorized-keys:
-    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINHO7UsiIgAepf5+s2z+1CbPQf2eqJo8aNK/vT9Oaf4B
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHVKsAv6FYP8hvpMTEhIoBX9Yvj3GySMxoA4cgVEz7im
     - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOWgNfV1zdod84sj28d+z7YBLkaD5ZImElWt8zHw+u7/
   sudo: ['ALL=(ALL) NOPASSWD:ALL']
   shell: /bin/bash

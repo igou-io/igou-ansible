@@ -72,7 +72,7 @@
       app.kubernetes.io/managed-by: ansible
 
     vm_admin_user: igou
-    devenv_ansible_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINHO7UsiIgAepf5+s2z+1CbPQf2eqJo8aNK/vT9Oaf4B"
+    devenv_ansible_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHVKsAv6FYP8hvpMTEhIoBX9Yvj3GySMxoA4cgVEz7im"
     devenv_ssh_authorized_key: ""
     devenv_authorized_keys: "{{ [devenv_ansible_pubkey, devenv_ssh_authorized_key] | reject('equalto', '') | list }}"
 
