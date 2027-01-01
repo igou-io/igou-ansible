@@ -503,9 +503,12 @@
                     # a merge), tipping comparisons into DeadlineExceeded. This
                     # is the live-only DR patch, now folded into git so a
                     # bootstrap re-run no longer reverts it.
+                    # cpu=8 since 2027-01-01: after the 4.22.27 update emptied
+                    # the cache, 97 apps rendered at once and never caught up
+                    # at cpu=2.
                     limits:
-                      cpu: "2"
-                      memory: 1Gi
+                      cpu: "8"
+                      memory: 2Gi
                     requests:
                       cpu: 500m
                       memory: 256Mi
