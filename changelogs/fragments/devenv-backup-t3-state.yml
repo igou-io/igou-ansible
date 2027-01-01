@@ -1,0 +1,4 @@
+---
+major_changes:
+  - devenv backup - add T3 Code's threads, settings, secrets and attachments, leave out ``workspace/scratch``, and back up the running T3 VMs next to vscode when launched with ``ansible_limit=devenv``.
+  - devenv restore - each host restores its own backup; ``devenv_restore_from`` selects another host's and then leaves out T3 Code's state.

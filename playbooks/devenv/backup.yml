@@ -1,30 +1,33 @@
 ---
 # Devenv agent-state backup to S3 (default) or a controller file.
 #
-# Tars agent/tooling state (Claude/Codex/opencode config + sessions, tmux,
-# scratch workspace) from the target host with numeric ownership, then saves
-# the archive to a private controller file or the inventory-selected S3 key.
+# Tars agent/tooling state (T3 Code threads, settings and secrets;
+# Claude/Codex/opencode config + sessions; tmux) from each target host with
+# numeric ownership, then saves the archive to a private controller file or the
+# host's own inventory-selected S3 key. workspace/scratch is not included: work
+# worth keeping goes to Git or the snapshotted /workspace/shared.
 # Production defaults to the versioned devenv-backups bucket on rustfs-cold;
 # its ILM policy expires superseded versions after 30 days.
 #
-# Target is the vscode.igou.systems devhost - the physical machine that runs
-# the devcontainer. (A deliberately selected test rebuild host can be
-# targeted explicitly via `-e ansible_limit=<host>`; its
-# devcontainer layout maps the same way.)
+# The default target is the vscode.igou.systems devhost. The AAP workflow
+# devenv_backup_all syncs the VM inventory and passes ansible_limit=devenv: that
+# is vscode plus every T3 VM that is running, so a VM on a powered-off casval is
+# skipped. The last play fails if an always-on VM was missing.
 #
 # Container<->host path mapping: the devcontainer binds host ~/.codex
 # -> container ~/.codex, and host ~/workspace -> container /workspace. This
 # play SSHes to the HOST, so it archives the HOST-side bind sources (e.g.
-# .codex, workspace/scratch), NOT the in-container paths.
+# .codex, .t3), NOT the in-container paths.
 #
-# HOT backup by design: nothing is quiesced. The state is dotfiles and
-# session scratch, so a crash-consistent snapshot is fine and the agents
-# keep running while it is taken. The consequence is that GNU tar routinely
+# HOT backup by design: nothing is quiesced. T3's database is copied with
+# SQLite's VACUUM INTO, one consistent read that does not block T3. The rest is
+# dotfiles, so a crash-consistent snapshot is fine and the agents keep running
+# while it is taken. The consequence is that GNU tar routinely
 # exits rc=1 ("file changed as we read it") when a live session rewrites a
 # file mid-read; that is expected and accepted, see the archive task.
 #
-# Everything here is igou-owned - there is no become anywhere in this play,
-# and the fetch reads the archive as the ssh login user directly.
+# Everything here is igou-owned: become is used only to install sqlite, and the
+# fetch reads the archive as the ssh login user directly.
 #
 # S3 settings and the complete 1Password credential lookups come from
 # inventory. Set devenv_backup_destination=file and an absolute
@@ -47,12 +50,22 @@
       - .opencode # host-native opencode dir if present (the container ~/.opencode is overlay-ephemeral)
       - .config/opencode
       - .local/share/opencode # durable opencode data (bind-mounted into the container)
-      - workspace/scratch # host-side bind source of the devcontainer's /workspace/scratch
+      # T3 Code. Its caches, runtimes, logs and worktrees are left out.
+      - .t3/userdata/attachments
+      - .t3/userdata/environment-id
+      - .t3/userdata/keybindings.json
+      - .t3/userdata/secrets
+      - .t3/userdata/settings.json
+      - .t3/userdata/themes
+    # Threads and history. Copied by SQLite, never by tar: a live database
+    # copied file by file can be corrupt.
+    devenv_backup_t3_database: .t3/userdata/statev2.sqlite
     devenv_backup_required_paths: # absent => wrong host/unprovisioned home => fail
       - .codex
-    # Real agent state is tens of MB; an implausibly small tarball means the
-    # home was empty or wrong - fail rather than upload garbage.
-    devenv_backup_min_bytes: 10485760
+      - .t3/userdata/environment-id
+    # An implausibly small tarball means the home was empty or wrong - fail
+    # rather than upload garbage.
+    devenv_backup_min_bytes: 1048576
     # Regenerable bulk under the backed-up paths (GNU tar --exclude patterns).
     devenv_backup_excludes:
       - node_modules
@@ -60,17 +73,13 @@
       - venv
       - site-packages
       - __pycache__
-      - '*yarn-cache' # offline yarn mirrors (yarn-cache, rhdh-yarn-cache, ...)
-      - '*.iso'
-      - '*.qcow2'
-      - '*.vmdk'
-      - '*.ova'
       - .codex/packages # codex-installed runtimes, re-downloaded on demand
       - .codex/cache
-    # The archive is staged on the AAP job pod's ephemeral disk before upload;
-    # refuse anything that would crowd the smallest node's /var (~76 GiB free).
+    # The archives of all hosts are staged on the AAP job pod's ephemeral disk
+    # before upload; refuse anything that would crowd the smallest node's /var
+    # (~76 GiB free).
     # Memory is not the limit since overwrite=always (igou-ansible#688).
-    devenv_backup_max_bytes: 17179869184
+    devenv_backup_max_bytes: 8589934592
 
   pre_tasks:
     - name: Validate the selected backup destination
@@ -141,6 +150,12 @@
         msg: "Skipping absent paths: {{ _missing }}"
       when: _missing | length > 0
 
+    - name: Install the SQLite command-line tool
+      ansible.builtin.dnf:
+        name: sqlite
+        state: present
+      become: true
+
     - name: Stage a guest scratch file for the archive
       ansible.builtin.tempfile:
         state: file
@@ -148,21 +163,54 @@
       register: _remote_archive
       changed_when: false
 
-    - name: Archive the existing devenv state paths
-      # HOT backup: nothing is quiesced, so GNU tar (1.35, measured) exits
-      # rc=1 "file changed as we read it" whenever a live agent session
-      # rewrites a file mid-read - accepted. Live unix sockets under
-      # ~/.claude and ~/.codex only draw a "socket ignored" warning and do
-      # NOT change the rc (measured: socket-only run stays rc=0), so no
-      # --warning override is needed. rc=2 is a real error and still fails.
-      ansible.builtin.command:
-        argv: >-
-          {{ ['tar', 'czf', _remote_archive.path, '--numeric-owner']
-             + devenv_backup_excludes | map('regex_replace', '^', '--exclude=') | list
-             + ['-C', devenv_backup_home] + _existing }}
-      register: _tar
-      changed_when: true
-      failed_when: _tar.rc not in [0, 1]
+    # Under the home directory, which has room for a copy of the database.
+    - name: Stage a private guest directory for the T3 database copy
+      ansible.builtin.tempfile:
+        state: directory
+        path: "{{ devenv_backup_home }}"
+        prefix: .devenv-backup.
+      register: _t3_stage
+      changed_when: false
+
+    - name: Archive the state and always remove the database copy
+      block:
+        - name: Mirror the database's directory in the staging directory
+          ansible.builtin.file:
+            path: "{{ _t3_stage.path }}/{{ devenv_backup_t3_database | dirname }}"
+            state: directory
+            mode: "0700"
+          changed_when: false
+
+        - name: Copy the T3 database consistently while T3 runs
+          ansible.builtin.command:
+            argv:
+              - sqlite3
+              - "{{ devenv_backup_home }}/{{ devenv_backup_t3_database }}"
+              - "VACUUM INTO '{{ _t3_stage.path }}/{{ devenv_backup_t3_database }}'"
+          changed_when: false
+
+        - name: Archive the existing devenv state paths
+          # HOT backup: nothing is quiesced, so GNU tar (1.35, measured) exits
+          # rc=1 "file changed as we read it" whenever a live agent session
+          # rewrites a file mid-read - accepted. Live unix sockets under
+          # ~/.claude and ~/.codex only draw a "socket ignored" warning and do
+          # NOT change the rc (measured: socket-only run stays rc=0), so no
+          # --warning override is needed. rc=2 is a real error and still fails.
+          ansible.builtin.command:
+            argv: >-
+              {{ ['tar', 'czf', _remote_archive.path, '--numeric-owner']
+                 + devenv_backup_excludes | map('regex_replace', '^', '--exclude=') | list
+                 + ['-C', devenv_backup_home] + _existing
+                 + ['-C', _t3_stage.path, devenv_backup_t3_database] }}
+          register: _tar
+          changed_when: true
+          failed_when: _tar.rc not in [0, 1]
+      always:
+        - name: Remove the T3 database copy
+          ansible.builtin.file:
+            path: "{{ _t3_stage.path }}"
+            state: absent
+          changed_when: false
 
     - name: Fetch the archive unless it is too large for the job pod
       block:
@@ -299,3 +347,22 @@
       delegate_to: localhost
       connection: local
       changed_when: false
+
+# A T3 VM that is down has no devenv_vms membership, so the play above never
+# sees it. That is fine on casval only.
+- name: Require a backup of every always-on T3 VM
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Fail if an always-on T3 VM was not running
+      ansible.builtin.assert:
+        that:
+          - devenv_backup_missing | length == 0
+        fail_msg: "Not backed up, because the inventory has no running VM: {{ devenv_backup_missing | join(', ') }}"
+      vars:
+        devenv_backup_missing: >-
+          {{ devenv_vm_catalog | dict2items | rejectattr('value.placement', 'equalto', 'casval')
+             | map(attribute='key') | map('regex_replace', '$', '-devenv')
+             | difference(groups['devenv_vms'] | default([])) | list }}
+      when: ansible_limit | default('') == 'devenv' and devenv_vm_catalog is defined
