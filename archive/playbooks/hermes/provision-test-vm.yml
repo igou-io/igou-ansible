@@ -71,7 +71,7 @@
     # credential is baked in so AAP can converge the guest unattended; append a
     # personal key via -e hermes_test_ssh_authorized_key='ssh-ed25519 ...'.
     vm_admin_user: igou
-    hermes_test_ansible_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINHO7UsiIgAepf5+s2z+1CbPQf2eqJo8aNK/vT9Oaf4B"
+    hermes_test_ansible_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHVKsAv6FYP8hvpMTEhIoBX9Yvj3GySMxoA4cgVEz7im"
     hermes_test_ssh_authorized_key: ""
     hermes_test_authorized_keys: >-
       {{ [hermes_test_ansible_pubkey]
