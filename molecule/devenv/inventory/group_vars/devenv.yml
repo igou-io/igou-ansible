@@ -14,3 +14,4 @@ devenv_image: ghcr.io/igou-io/igou-devenv:2026.12.24-3@sha256:f334e2ee8023f6b8be
 devenv_backup_destination: file
 devenv_restore_source: file
 devenv_archive_file: "{{ molecule_ephemeral_directory }}/devenv-agent-state.tar.gz"
+molecule_devenv_t3_database: /home/igou/.t3/userdata/statev2.sqlite
