@@ -49,8 +49,10 @@
     # pre_task below migrates an existing /var/lib/docker once; the role
     # renders data-root into daemon.json. The weekly prune timer keeps the
     # new location from growing unbounded.
-    docker_daemon_options:
-      data-root: "{{ docker_data_root }}"
+    # Inventory adds per-host keys through devenv_docker_daemon_options.
+    docker_daemon_options: >-
+      {{ {'data-root': docker_data_root}
+         | combine(devenv_docker_daemon_options | default({})) }}
     # devenv extras
     devenv_repo: https://github.com/igou-io/igou-devenv.git
     devenv_launch_devcontainer: true
